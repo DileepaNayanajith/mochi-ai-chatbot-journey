@@ -75,7 +75,7 @@ Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`,
 - Servo outputs are **off by default**: the PCA9685 sends no pulses and the servos stay limp.
 - Before enabling them, remove the servo horns or check that the head can move freely about ±26° pan and ±18° tilt. Then send `arm`. The setting is saved in NVS, and `disarm` switches the outputs off again.
 - On arming, both servos go to neutral (about 1.5 ms). All motion is eased and rate-limited (at most 7 ticks per 20 ms) and clamped to ±60 ticks pan and ±40 ticks tilt. There are no full-range sweeps.
-- If a servo moves the wrong way, set `PAN_SIGN` or `TILT_SIGN` to `-1` in `platformio.ini` build flags.
+- If a servo moves the wrong way, flip `PAN_SIGN` or `TILT_SIGN` (defaults 1 and -1 for MOCHI's mounting) with `-DPAN_SIGN=…` / `-DTILT_SIGN=…` build flags.
 - Cut the power immediately if you hear buzzing or the head binds.
 
 ## XiaoZhi cloud
@@ -97,7 +97,7 @@ The AI decides the reactions; there is no keyword matching. There are two inputs
   - `self.robot.react(gesture)`, where gesture is one of: neutral, happy, excited, sad, angry, surprised, curious, confused, thinking, listening, speaking, sleepy, love, nod, shake.
   - `self.robot.look(direction)`, where direction is left, right, up, down, center, up_left, up_right, down_left or down_right. The movement is bounded and returns to center after 4 s.
 
-If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the button, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
+Each reaction (pose, eyes and any look direction) is held while MOCHI speaks, with a gentle talking bob, and lingers 1.5 s after speech ends; a new button press clears it. If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the button, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
 
 Suggested agent role text for xiaozhi.me:
 

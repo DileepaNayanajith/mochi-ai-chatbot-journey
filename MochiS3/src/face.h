@@ -14,10 +14,11 @@
 #define PAN_SIGN 1
 #endif
 #ifndef TILT_SIGN
-#define TILT_SIGN 1
+#define TILT_SIGN -1 // MOCHI's tilt servo is mounted reversed
 #endif
 #define MAX_STEP_PER_20MS 7 // speed limit, ~150 deg/s
 #define LOOK_HOLD_MS 4000
+#define AFTER_SPEECH_HOLD_MS 1500 // reaction lingers this long after TTS ends
 #define SLEEP_AFTER_MS 300000UL
 
 // No pins here: Wire is already started on PIN_I2C_SDA/SCL in initFace().
@@ -40,6 +41,7 @@ struct FaceState {
   Pose look = {0, 0};
   uint32_t lookStart = 0;
   uint32_t lastActivity = 0;
+  uint32_t holdUntil = 0; // reactions stay at least until this time
   char status[24] = "BOOT";
   char code[16] = "";
 };
@@ -150,6 +152,7 @@ static void arcEye(int x, int y, int r) {
     oled.drawCircle(x, y, r - i, U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_UPPER_LEFT);
 }
 
+static bool speakingNow = false;
 static void drawEyes(Gesture e, uint32_t now, uint32_t age, int dx, int dy) {
   const int L = 38 + dx, R = 90 + dx, Y = 26 + dy;
   bool blink = (now % 4200) < 130 && e != G_SLEEPY && e != G_HAPPY && e != G_EXCITED &&
@@ -232,7 +235,7 @@ static void drawEyes(Gesture e, uint32_t now, uint32_t age, int dx, int dy) {
   }
   if (e == G_SLEEPY)
     oled.drawStr(110 + ((now / 600) % 2) * 3, 12, "z");
-  if (e == G_SPEAKING) {
+  if (e == G_SPEAKING || speakingNow) {
     int h = 2 + ((now / 110) * 7919 % 6);
     oled.drawRBox(56, 47 - h / 2, 16, h, h > 3 ? 2 : 0);
   }
@@ -280,14 +283,16 @@ static void faceTask(void *) {
     }
     FaceState s;
     portENTER_CRITICAL(&faceMux);
-    // Expire finished gestures, eyes and looks.
-    if (fs.gestureActive &&
+    // Expire finished gestures, eyes and looks. While MOCHI is speaking (and
+    // briefly afterwards) the current reaction is held instead.
+    bool holding = fs.base == B_SPEAKING || int32_t(fs.holdUntil - now) > 0;
+    if (fs.gestureActive && !holding &&
         now - fs.gestureStart > gestureLength(fs.gesture) + GESTURES[fs.gesture].holdMs)
       fs.gestureActive = false;
-    if (fs.eyesActive &&
+    if (fs.eyesActive && !holding &&
         now - fs.eyesStart > gestureLength(fs.eyes) + GESTURES[fs.eyes].holdMs)
       fs.eyesActive = false;
-    if (fs.lookActive && now - fs.lookStart > LOOK_HOLD_MS)
+    if (fs.lookActive && !holding && now - fs.lookStart > LOOK_HOLD_MS)
       fs.lookActive = false;
     // Idle for a long time: get sleepy (local fallback, not AI logic).
     if (fs.base == B_IDLE && !fs.gestureActive && now - fs.lastActivity > SLEEP_AFTER_MS) {
@@ -327,9 +332,16 @@ static void faceTask(void *) {
       target = {lerpRound(a.pan, b.pan, u), lerpRound(a.tilt, b.tilt, u)};
     } else if (s.lookActive)
       target = s.look;
-    else if (s.gestureActive)
-      target = gesturePose(s.gesture, now - s.gestureStart);
-    else {
+    else if (s.gestureActive) {
+      uint32_t age = now - s.gestureStart;
+      target = gesturePose(s.gesture, age);
+      // Held reaction while speaking: keep its pose, add a gentle talking bob.
+      if (s.base == B_SPEAKING && age > gestureLength(s.gesture)) {
+        Pose bob = gesturePose(G_SPEAKING, now - s.baseStart);
+        target.pan += bob.pan / 2;
+        target.tilt += bob.tilt / 2;
+      }
+    } else {
       target = gesturePose(baseGesture(s.base), now - s.baseStart);
       if (s.base == B_IDLE) {
         if (int32_t(now - nextGlance) >= 0) {
@@ -396,6 +408,7 @@ static void faceTask(void *) {
       uint32_t age = s.eyesActive ? now - s.eyesStart : now - s.baseStart;
       oled.clearBuffer();
       oled.setFont(u8g2_font_5x7_tf);
+      speakingNow = s.base == B_SPEAKING && e != G_LOVE && e != G_SLEEPY;
       if (s.code[0])
         drawCode(s.code);
       else
@@ -493,6 +506,12 @@ void faceReact(Gesture g, Source src) {
 void faceBase(Base b) {
   portENTER_CRITICAL(&faceMux);
   if (fs.base != b) {
+    if (fs.base == B_SPEAKING) // let the reaction linger a moment after speech
+      fs.holdUntil = millis() + AFTER_SPEECH_HOLD_MS;
+    if (b == B_LISTENING) { // a new turn clears the previous reaction
+      fs.gestureActive = fs.eyesActive = fs.lookActive = false;
+      fs.holdUntil = 0;
+    }
     fs.base = b;
     fs.baseStart = millis();
   }
