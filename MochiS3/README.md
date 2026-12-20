@@ -47,6 +47,25 @@ If the USB port disappears, hold BOOT, tap RESET, then release BOOT. Host-side g
 c++ -std=c++11 tests/motion.cpp -o /tmp/mochi-test && /tmp/mochi-test
 ```
 
+## "Jarvis" wake word (default build)
+
+The default PlatformIO environment, `mochi_ww`, runs on the newer Arduino core (pioarduino, ESP-IDF 6.1). It uses Espressif's offline esp-sr WakeNet model `wn9_jarvis_tts`.
+
+1. Flash the model once per board. It goes into the `model` partition at 0x300000 (see `partitions_ww.csv`):
+   ```bash
+   tools/flash_wakeword_model.sh /dev/cu.usbmodem12201
+   ```
+   The script downloads the model from github.com/espressif/esp-sr, packs it into `srmodels.bin` and writes it with esptool. The model is not stored in this repository.
+2. Build and upload as usual (`pio run -t upload`). On boot the serial log shows `WAKE: wn9_jarvis_tts ready, word 'Jarvis' …`.
+3. Say **"Jarvis"**. MOCHI blips, its eyes pop open and its head lifts, and it starts listening hands-free. XiaoZhi's server detects when you stop talking (`listen` mode `auto`), then MOCHI replies with its usual emotions and gestures. If nothing is heard within 9 s, the turn ends.
+4. The push button still works exactly as before. Pressing it during a wake-word turn ends that turn.
+5. Tuning: `wakethr 0.70` raises the detection threshold (fewer false wakes), and `wakethr 0.60` makes detection easier. The default is 0.627.
+
+Notes:
+- Wi-Fi TX power is set to 15 dBm. At the full 20 dBm, this board's antenna dropped most TCP connections on the new core; `nettest` and `txpower <quarter-dBm>` help diagnose this.
+- A custom "Hi Zibo" phrase would need its own trained model; it is not included.
+- The older button-only build is still available: `pio run -e mochi -t upload`.
+
 ## Wi-Fi and secrets
 
 Copy `src/secrets.example.h` to `src/secrets.h` and fill in a **2.4 GHz** network:
@@ -112,12 +131,15 @@ Things to try: "I passed my exam!" (excited/happy plus a congratulation), "I had
 | `src/pins.h` | Final GPIO map |
 | `src/motion.h` | Pure gesture keyframes, easing, limits, emotion mapping (host-tested) |
 | `src/face.h` | OLED eyes and PCA9685 servo task, I2C scan, servo arming |
-| `src/main.cpp` | Audio self-test, XiaoZhi OTA/activation/WebSocket/MCP, push-to-talk |
+| `src/main.cpp` | Audio self-test, XiaoZhi OTA/activation/WebSocket/MCP, push-to-talk, wake-word turns |
+| `src/audio.h` | I2S mic/speaker wrapper (legacy driver on Arduino 2, i2s_std on Arduino 3+) |
+| `src/wakeword.h` | esp-sr WakeNet "Jarvis" detector |
+| `partitions_ww.csv`, `tools/flash_wakeword_model.sh` | Flash layout and model flasher for the wake-word build |
 | `src/roots.h` | Public CA certificates for TLS |
 | `tests/motion.cpp` | Host unit tests for gestures |
 
 ## Known limits
 
-- No wake word, no echo cancellation, no MQTT/UDP transport, no firmware OTA download.
+- Wake word is "Jarvis" only (no custom phrase yet), no echo cancellation (so the wake word is not listened for while MOCHI speaks), no MQTT/UDP transport, no firmware OTA download.
 - English is the tested language. Sinhala recognition depends on the cloud and has not been verified.
 - Audio goes to the XiaoZhi cloud service.

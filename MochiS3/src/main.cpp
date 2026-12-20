@@ -9,11 +9,12 @@
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <driver/i2s.h>
 #include <opus.h>
+#include "audio.h"
 #include "face.h"
 #include "pins.h"
 #include "roots.h"
+#include "wakeword.h"
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
@@ -37,7 +38,8 @@ OpusDecoder *dec = nullptr;
 int32_t raw[FRAME_SAMPLES];
 int16_t pcm[2880], stereo[5760];
 uint8_t packet[1500];
-bool serialTalk = false;
+bool serialTalk = false, autoTurn = false, wakeOk = false;
+#define AUTO_TURN_MS 9000 // wake-word turn: give up if the server hears nothing
 bool audioOk = false, ready = false, recording = false, speaking = false, armed = false;
 uint32_t lastEvent = 0, talkStart = 0, wsConnectedAt = 0;
 int spkRate = 24000, wsFailures = 0;
@@ -47,33 +49,24 @@ NetState net = NET_OFF;
 uint32_t netRetryAt = 0, otaBackoff = 10000;
 int actAttempts = 0;
 
+#if MOCHI_WAKE_WORD
+// Reads one mic frame into WakeNet. Returns true on "Jarvis".
+bool wakeListen() {
+  size_t n = 0;
+  micRead(raw, sizeof(raw), &n, 100);
+  int samples = n / 4;
+  for (int i = 0; i < samples; i++)
+    pcm[i] = constrain(raw[i] >> 13, -32768, 32767);
+  return samples && wakeFeed(pcm, samples);
+}
+#endif
+
 void setStatus(const char *s) {
   faceStatus(s);
   Serial.printf("STATUS %s\n", s);
 }
 
 // ---------------------------------------------------------------- audio
-bool audioBus(bool input) {
-  i2s_port_t port = input ? I2S_NUM_0 : I2S_NUM_1;
-  i2s_config_t c = {};
-  c.mode = i2s_mode_t(I2S_MODE_MASTER | (input ? I2S_MODE_RX : I2S_MODE_TX));
-  c.sample_rate = input ? MIC_RATE : spkRate;
-  c.bits_per_sample = input ? I2S_BITS_PER_SAMPLE_32BIT : I2S_BITS_PER_SAMPLE_16BIT;
-  c.channel_format = input ? I2S_CHANNEL_FMT_ONLY_LEFT : I2S_CHANNEL_FMT_RIGHT_LEFT;
-  c.communication_format = I2S_COMM_FORMAT_STAND_I2S;
-  c.dma_buf_count = 6;
-  c.dma_buf_len = 240;
-  c.tx_desc_auto_clear = true;
-  i2s_pin_config_t pins = {};
-  pins.mck_io_num = I2S_PIN_NO_CHANGE;
-  pins.bck_io_num = input ? PIN_MIC_BCLK : PIN_SPK_BCLK;
-  pins.ws_io_num = input ? PIN_MIC_WS : PIN_SPK_LRC;
-  pins.data_in_num = input ? PIN_MIC_SD : I2S_PIN_NO_CHANGE;
-  pins.data_out_num = input ? I2S_PIN_NO_CHANGE : PIN_SPK_DIN;
-  return i2s_driver_install(port, &c, 0, nullptr) == ESP_OK &&
-         i2s_set_pin(port, &pins) == ESP_OK;
-}
-
 void playTone(int hz, int ms, int amp) {
   const int chunk = 240;
   int16_t buf[chunk * 2];
@@ -87,15 +80,14 @@ void playTone(int hz, int ms, int amp) {
       buf[2 * i] = buf[2 * i + 1] = v;
       phase += inc;
     }
-    size_t w;
-    i2s_write(I2S_NUM_1, buf, sizeof(buf), &w, pdMS_TO_TICKS(200));
+    spkWrite(buf, sizeof(buf), 200);
   }
 }
 
 void startupChime() {
   playTone(880, 110, 2500);
   playTone(1320, 140, 2500);
-  i2s_zero_dma_buffer(I2S_NUM_1);
+  spkClear();
   Serial.println("SPEAKER test tone played (880 Hz + 1320 Hz)");
 }
 
@@ -103,13 +95,13 @@ void startupChime() {
 void micTest(int ms, bool verbose) {
   size_t n;
   for (int i = 0; i < 4; i++) // discard start-up frames
-    i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, pdMS_TO_TICKS(100));
+    micRead(raw, sizeof(raw), &n, 100);
   int frames = max(1, ms / 60);
   double meanSum = 0, varSum = 0;
   int peakAll = 0, zeroFrames = 0, good = 0;
   for (int f = 0; f < frames; f++) {
     n = 0;
-    i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, pdMS_TO_TICKS(200));
+    micRead(raw, sizeof(raw), &n, 200);
     int samples = n / 4;
     bool allZero = true;
     double sum = 0, sq = 0;
@@ -352,8 +344,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
       return;
     for (int i = 0; i < n; i++)
       stereo[2 * i] = stereo[2 * i + 1] = pcm[i] >> SPEAKER_SHIFT;
-    size_t sent;
-    i2s_write(I2S_NUM_1, stereo, n * 4, &sent, pdMS_TO_TICKS(200));
+    spkWrite(stereo, n * 4, 200);
     return;
   }
   case WStype_TEXT:
@@ -378,7 +369,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     int err;
     dec = opus_decoder_create(rate, 1, &err);
     sid = d["session_id"] | "";
-    if (rate != spkRate && i2s_set_sample_rates(I2S_NUM_1, rate) == ESP_OK)
+    if (rate != spkRate && spkSetRate(rate))
       spkRate = rate;
     ready = dec && spkRate == rate;
     Serial.printf("Server hello: session=%s downlink=%d Hz\n", sid.c_str(), rate);
@@ -395,6 +386,10 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     }
   } else if (t == "stt") {
     Serial.printf("USER: %s\n", (const char *)(d["text"] | ""));
+    if (autoTurn && recording) { // server VAD finished the wake-word turn
+      recording = autoTurn = false;
+      setStatus("THINKING");
+    }
     faceBase(B_THINKING);
   } else if (t == "mcp") {
     mcp(d["payload"]);
@@ -408,7 +403,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     } else if (st == "sentence_start") {
       Serial.printf("MOCHI: %s\n", (const char *)(d["text"] | ""));
     } else if (st == "stop") {
-      i2s_zero_dma_buffer(I2S_NUM_1);
+      spkClear();
       endSpeaking();
     }
   } else if (t == "alert") {
@@ -534,11 +529,12 @@ struct Button {
 Button button;
 
 // ---------------------------------------------------------------- talk
-void listen(bool start) {
+void listen(bool start, bool autoMode = false) {
   JsonDocument d;
   d["type"] = "listen";
   d["session_id"] = sid;
-  d["mode"] = "manual";
+  d["mode"] = autoMode ? "auto" : "manual"; // auto: server VAD ends the turn
+  autoTurn = start && autoMode;
   d["state"] = start ? "start" : "stop";
   sendDoc(d);
   recording = start;
@@ -550,7 +546,7 @@ void listen(bool start) {
     opus_encoder_ctl(enc, OPUS_RESET_STATE);
     size_t n;
     for (int i = 0; i < 8; i++) {
-      i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, 0);
+      micRead(raw, sizeof(raw), &n, 0);
       if (!n)
         break;
     }
@@ -563,7 +559,7 @@ void abortSpeaking() {
   d["session_id"] = sid;
   d["reason"] = "wake_word_detected";
   sendDoc(d);
-  i2s_zero_dma_buffer(I2S_NUM_1);
+  spkClear();
   speaking = false;
   Serial.println("Barge-in: aborted TTS");
 }
@@ -620,6 +616,38 @@ void serialCommand(String v) {
     startupChime();
   else if (v == "status")
     printStatus();
+  else if (v.startsWith("txpower ")) { // quarter-dBm units, e.g. 34 = 8.5 dBm
+    WiFi.setTxPower((wifi_power_t)v.substring(8).toInt());
+    Serial.printf("WiFi TX power now %d (quarter dBm)\n", (int)WiFi.getTxPower());
+  } else if (v == "nettest") { // DNS -> TCP -> TLS diagnostics for the OTA host
+    IPAddress ip;
+    bool dns = WiFi.hostByName("api.tenclass.net", ip);
+    Serial.printf("NETTEST dns=%d ip=%s\n", dns, ip.toString().c_str());
+    WiFiClient tcp;
+    uint32_t t0 = millis();
+    int r = tcp.connect(ip, 443, 5000);
+    Serial.printf("NETTEST tcp443=%d (%u ms) errno=%d\n", r, (unsigned)(millis() - t0), errno);
+    tcp.stop();
+    WiFiClient g;
+    Serial.printf("NETTEST tcp google:80=%d\n", g.connect("www.google.com", 80, 5000));
+    g.stop();
+    WiFiClient g2;
+    Serial.printf("NETTEST tcp 1.1.1.1:443=%d\n", g2.connect(IPAddress(1, 1, 1, 1), 443, 5000));
+    g2.stop();
+    Serial.printf("NETTEST txpower=%d rssi=%d\n", (int)WiFi.getTxPower(), WiFi.RSSI());
+    Serial.printf("NETTEST gw=%s dns=%s mask=%s\n", WiFi.gatewayIP().toString().c_str(),
+                  WiFi.dnsIP().toString().c_str(), WiFi.subnetMask().toString().c_str());
+    WiFiClientSecure t1;
+    t1.setCACert(roots);
+    Serial.printf("NETTEST tls(ca)=%d\n", t1.connect("api.tenclass.net", 443, 8000));
+    char err[100] = "";
+    Serial.printf("NETTEST tls last error %d %s\n", t1.lastError(err, sizeof(err)), err);
+    t1.stop();
+    WiFiClientSecure t2;
+    t2.setInsecure();
+    Serial.printf("NETTEST tls(insecure)=%d\n", t2.connect("api.tenclass.net", 443, 8000));
+    t2.stop();
+  }
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
@@ -627,6 +655,10 @@ void serialCommand(String v) {
     serialTalk = false;
     listen(false);
   }
+#if MOCHI_WAKE_WORD
+  else if (v.startsWith("wakethr "))
+    wakeSetThreshold(v.substring(8).toFloat());
+#endif
   else if (v == "reboot")
     ESP.restart();
   else if (v == "forget") { // new XiaoZhi identity (needs re-binding)
@@ -654,7 +686,7 @@ void setup() {
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   initFace();
   setStatus("HARDWARE TEST");
-  audioOk = audioBus(true) && audioBus(false);
+  audioOk = audioBegin(MIC_RATE, spkRate);
   if (!audioOk)
     setStatus("I2S ERROR");
   else {
@@ -670,6 +702,10 @@ void setup() {
   opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(1));
   opus_encoder_ctl(enc, OPUS_SET_BITRATE(20000));
   Serial.printf("Opus encoder ready, heap free %u KB\n", (unsigned)(ESP.getFreeHeap() >> 10));
+#if MOCHI_WAKE_WORD
+  wakeOk = wakeBegin();
+  Serial.printf("Wake word: %s\n", wakeOk ? "say \"Jarvis\" to talk" : "unavailable (button only)");
+#endif
   faceReact(G_HAPPY, SRC_LOCAL);
   if (!strlen(WIFI_NAME)) {
     setStatus("SERIAL DEMO (NO WIFI)");
@@ -700,6 +736,9 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.setSleep(false);
   WiFi.begin(WIFI_NAME, WIFI_PASS);
+  // Full 20 dBm makes this board's small antenna drop most TCP packets on the
+  // ESP-IDF 6 build (measured with 'nettest'); 15 dBm is reliable.
+  WiFi.setTxPower(WIFI_POWER_15dBm);
   identity();
   Serial.printf("Device-Id %s\n", mac.c_str());
   configTime(0, 0, "pool.ntp.org", "time.google.com");
@@ -722,6 +761,13 @@ void loop() {
     Serial.println("BUTTON released");
 
   if (net == NET_OFF || !enc) {
+#if MOCHI_WAKE_WORD
+    if (wakeOk && wakeListen()) {
+      Serial.println("WAKE WORD detected (offline)");
+      wakeReset();
+      faceReact(G_SURPRISED, SRC_LOCAL);
+    }
+#endif
     delay(10);
     return;
   }
@@ -778,6 +824,13 @@ void loop() {
   if (speaking && millis() - lastEvent > 15000)
     endSpeaking();
   if (!ready) {
+#if MOCHI_WAKE_WORD
+    if (wakeOk && wakeListen()) {
+      Serial.println("WAKE WORD detected, but XiaoZhi is not connected yet");
+      wakeReset();
+      faceReact(G_CONFUSED, SRC_LOCAL);
+    }
+#endif
     delay(2);
     return;
   }
@@ -816,6 +869,10 @@ void loop() {
     if (millis() - talkStart > MAX_TALK_MS) {
       Serial.println("15 s limit reached; sending");
       endTurn = true;
+    } else if (autoTurn) {
+      endTurn = press || millis() - talkStart > AUTO_TURN_MS;
+      if (endTurn)
+        Serial.println("Wake turn ended (button or timeout)");
     } else if (tapMode)
       endTurn = press;
     else if (serialTalk)
@@ -825,13 +882,28 @@ void loop() {
   }
   if (endTurn) {
     Serial.printf("Turn sent after %u ms\n", (unsigned)(millis() - talkStart));
-    serialTalk = tapMode = false;
+    serialTalk = tapMode = autoTurn = false;
     listen(false);
     turnEndedAt = millis();
   }
+#if MOCHI_WAKE_WORD
+  // Idle: feed the microphone to WakeNet.
+  if (wakeOk && !recording && !speaking) {
+    if (wakeListen() && millis() - turnEndedAt > 1000) {
+      Serial.printf("WAKE WORD detected: %s\n", wnWord);
+      wakeReset();
+      playTone(1320, 70, 2000); // short "I'm here" blip
+      spkClear();
+      tapMode = serialTalk = false;
+      listen(true, true);
+      faceReact(G_SURPRISED, SRC_LOCAL); // eyes pop open, head lifts
+    }
+    return;
+  }
+#endif
   if (recording) {
     size_t n = 0;
-    i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, pdMS_TO_TICKS(100));
+    micRead(raw, sizeof(raw), &n, 100);
     if (n == sizeof(raw)) {
       for (int i = 0; i < FRAME_SAMPLES; i++)
         pcm[i] = constrain(raw[i] >> 13, -32768, 32767);
