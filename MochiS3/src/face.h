@@ -1,90 +1,441 @@
 #pragma once
-#include <Wire.h>
+// OLED eyes and pan/tilt head, driven from one FreeRTOS task so animation
+// stays smooth while the network/audio loop blocks. Other tasks only post
+// requests through the small API at the bottom (faceReact, faceBase, ...).
+#include <Arduino.h>
+#include <Preferences.h>
 #include <U8g2lib.h>
+#include <Wire.h>
 #include "motion.h"
-U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, 6, 5);
-bool pwm, screen;
-Mood feeling = Calm;
-uint32_t since;
-String status = "BOOT";
-void reg(int r, int val) {
-  Wire.beginTransmission(0x40);
-  Wire.write(r);
-  Wire.write(val);
-  Wire.endTransmission();
-}
-bool probe(int a) {
+#include "pins.h"
+
+// Flip to -1 if a servo is mounted the other way round.
+#ifndef PAN_SIGN
+#define PAN_SIGN 1
+#endif
+#ifndef TILT_SIGN
+#define TILT_SIGN 1
+#endif
+#define MAX_STEP_PER_20MS 5 // speed limit, ~110 deg/s
+#define LOOK_HOLD_MS 4000
+#define SLEEP_AFTER_MS 300000UL
+
+// No pins here: Wire is already started on PIN_I2C_SDA/SCL in initFace().
+U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
+
+enum Base { B_IDLE, B_LISTENING, B_THINKING, B_SPEAKING };
+enum Source { SRC_LOCAL, SRC_EMOTION, SRC_MCP };
+
+struct FaceState {
+  Base base = B_IDLE;
+  uint32_t baseStart = 0;
+  Gesture gesture = G_NEUTRAL; // motion gesture
+  uint32_t gestureStart = 0;
+  bool gestureActive = false;
+  Gesture eyes = G_NEUTRAL; // eye expression (may differ from motion)
+  uint32_t eyesStart = 0;
+  bool eyesActive = false;
+  uint32_t lastMcp = 0;
+  bool lookActive = false;
+  Pose look = {0, 0};
+  uint32_t lookStart = 0;
+  uint32_t lastActivity = 0;
+  char status[24] = "BOOT";
+  char code[16] = "";
+};
+
+static FaceState fs;
+static portMUX_TYPE faceMux = portMUX_INITIALIZER_UNLOCKED;
+static bool hasOled = false, hasPwm = false;
+static volatile bool servoArmed = false, armChanged = false, scanRequest = false;
+static int servoPos[2] = {0, 0}; // offsets from center, task-owned
+
+bool i2cProbe(uint8_t a) {
   Wire.beginTransmission(a);
   return Wire.endTransmission() == 0;
 }
-void initFace() {
-  Wire.begin(5, 6, 400000);
-  screen = probe(0x3c);
-  pwm = probe(0x40);
-  Serial.printf("SH1106=%d PCA9685=%d\n", screen, pwm);
-  if (screen) {
-    oled.setBusClock(400000);
-    oled.begin();
-    oled.setFont(u8g2_font_6x10_tf);
-  }
-  if (pwm) {
-    reg(0, 0x30);
-    reg(254, 121);
-    reg(0, 0x20);
-    delay(2);
-    reg(0, 0xa0);
-  }
-}
-void react(const char *s) {
-  feeling = mood(s);
-  since = millis();
-  Serial.printf("Reaction %d\n", int(feeling));
-}
-void tick() {
-  static uint32_t prev, draw;
-  static int pos[] = {307, 307};
-  static bool initial = true;
-  uint32_t now = millis(), age = now - since;
-  if (now - prev < 20)
-    return;
-  prev = now;
-  if (age > 3000)
-    feeling = Calm;
-  if (pwm)
-    for (int i = 0; i < 2; i++) {
-      int d = target(feeling, age, i) - pos[i];
-      if (!initial && !d)
-        continue;
-      pos[i] += constrain(d, -2, 2);
-      Wire.beginTransmission(0x40);
-      Wire.write(6 + 4 * i);
-      Wire.write(uint8_t(0));
-      Wire.write(uint8_t(0));
-      Wire.write(pos[i] & 255);
-      Wire.write(pos[i] >> 8);
-      Wire.endTransmission();
+
+void i2cScan() {
+  int found = 0;
+  Serial.print("I2C scan:");
+  for (uint8_t a = 0x08; a < 0x78; a++)
+    if (i2cProbe(a)) {
+      Serial.printf(" 0x%02X", a);
+      found++;
     }
-  initial = false;
-  if (!screen || now - draw < 125)
-    return;
-  draw = now;
-  oled.clearBuffer();
-  for (int x : {38, 90}) {
-    if (now % 4000 < 150)
-      oled.drawBox(x - 13, 24, 26, 3);
-    else if (feeling == Joy) {
-      for (int i = 0; i < 4; i++)
-        oled.drawCircle(x, 31, 14 - i,
-                        U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_UPPER_LEFT);
-    } else if (feeling == Wow)
-      oled.drawDisc(x, 24, 18);
-    else if (feeling == Sad || feeling == No) {
-      int a = (x == 38 ? 1 : -1) * (feeling == Sad ? 1 : -1);
-      for (int i = 0; i < 8; i++)
-        oled.drawLine(x - 13, 22 + i + 6 * a, x + 13, 22 + i - 6 * a);
-    } else
-      oled.drawRBox(x - 12, 9, 24, feeling == Curious && x == 38 ? 18 : 32, 8);
+  Serial.printf(" (%d device%s)\n", found, found == 1 ? "" : "s");
+  hasOled = i2cProbe(OLED_ADDR);
+  hasPwm = i2cProbe(PCA9685_ADDR);
+  Serial.printf("SH1106 0x3C=%s PCA9685 0x40=%s\n", hasOled ? "OK" : "MISSING",
+                hasPwm ? "OK" : "MISSING");
+}
+
+static void pcaReg(uint8_t r, uint8_t v) {
+  Wire.beginTransmission(PCA9685_ADDR);
+  Wire.write(r);
+  Wire.write(v);
+  Wire.endTransmission();
+}
+
+static void pcaInit() {
+  pcaReg(0x00, 0x30); // sleep + auto-increment
+  pcaReg(0xFE, 121);  // prescale: 25 MHz / (4096 * 122) = 50.0 Hz
+  pcaReg(0x00, 0x20);
+  delay(2);
+  pcaReg(0x00, 0xA0); // restart + auto-increment
+  pcaReg(0x01, 0x04); // totem-pole outputs
+}
+
+// ticks < 0 turns the channel fully off (servo limp, no pulses).
+static bool pcaWrite(uint8_t ch, int ticks) {
+  Wire.beginTransmission(PCA9685_ADDR);
+  Wire.write(0x06 + 4 * ch);
+  Wire.write(0);
+  Wire.write(0);
+  if (ticks < 0) {
+    Wire.write(0);
+    Wire.write(0x10);
+  } else {
+    Wire.write(ticks & 0xFF);
+    Wire.write(ticks >> 8);
   }
-  oled.drawStr(3, 61, status.c_str());
-  oled.sendBuffer();
+  return Wire.endTransmission() == 0;
+}
+
+static void writeServos() {
+  static uint32_t errors = 0;
+  bool ok = pcaWrite(SERVO_CH_PAN, SERVO_CENTER + PAN_SIGN * servoPos[0]) &&
+            pcaWrite(SERVO_CH_TILT, SERVO_CENTER + TILT_SIGN * servoPos[1]);
+  if (!ok && (++errors % 50) == 1)
+    Serial.printf("PCA9685 write error (%u)\n", (unsigned)errors);
+}
+
+// ---------------------------------------------------------------- eyes
+static void eyeBox(int x, int y, int w, int h) {
+  if (h < 3) {
+    oled.drawBox(x - w / 2, y - 1, w, 3);
+    return;
+  }
+  oled.drawRBox(x - w / 2, y - h / 2, w, h, h > 12 ? 6 : 2);
+}
+
+static void heart(int x, int y, int r) {
+  oled.drawDisc(x - r + 1, y - 2, r);
+  oled.drawDisc(x + r - 1, y - 2, r);
+  oled.drawTriangle(x - 2 * r, y, x + 2 * r, y, x, y + 2 * r + 2);
+}
+
+static void arcEye(int x, int y, int r) {
+  for (int i = 0; i < 4; i++)
+    oled.drawCircle(x, y, r - i, U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_UPPER_LEFT);
+}
+
+static void drawEyes(Gesture e, uint32_t now, uint32_t age, int dx, int dy) {
+  const int L = 38 + dx, R = 90 + dx, Y = 26 + dy;
+  bool blink = (now % 4200) < 130 && e != G_SLEEPY && e != G_HAPPY && e != G_EXCITED &&
+               e != G_LOVE;
+  for (int side = 0; side < 2; side++) {
+    int x = side ? R : L;
+    int inner = side ? -1 : 1; // direction toward the nose
+    if (blink) {
+      eyeBox(x, Y, 26, 2);
+      continue;
+    }
+    switch (e) {
+    case G_HAPPY:
+    case G_NOD:
+      arcEye(x, Y + 8, 13);
+      break;
+    case G_EXCITED: {
+      int b = (age / 150) % 2 ? -3 : 0;
+      arcEye(x, Y + 8 + b, 14);
+      oled.drawPixel(x + 16, Y - 10 + b);
+      oled.drawLine(x + 14, Y - 10 + b, x + 18, Y - 10 + b);
+      oled.drawLine(x + 16, Y - 12 + b, x + 16, Y - 8 + b);
+      break;
+    }
+    case G_SAD:
+      eyeBox(x, Y + 4, 24, 24);
+      oled.setDrawColor(0); // brows droop toward the outside
+      oled.drawTriangle(x - 13 * inner, Y - 9, x + 13 * inner, Y - 9, x - 13 * inner, Y + 4);
+      oled.setDrawColor(1);
+      break;
+    case G_ANGRY:
+      eyeBox(x, Y + 2, 26, 26);
+      oled.setDrawColor(0); // brows slant down toward the nose
+      oled.drawTriangle(x - 14 * inner, Y - 12, x + 14 * inner, Y - 12, x + 14 * inner, Y + 3);
+      oled.setDrawColor(1);
+      break;
+    case G_SURPRISED:
+      oled.drawDisc(x, Y, 15);
+      oled.setDrawColor(0);
+      oled.drawDisc(x, Y, 11);
+      oled.setDrawColor(1);
+      oled.drawDisc(x, Y, 4);
+      break;
+    case G_CURIOUS:
+      eyeBox(x, Y, side ? 20 : 28, side ? 14 : 32);
+      break;
+    case G_CONFUSED:
+      if (side)
+        eyeBox(x, Y + 2, 22, 10);
+      else
+        eyeBox(x, Y, 24, 30);
+      break;
+    case G_THINKING:
+      eyeBox(x - 6, Y - 6, 20, 20);
+      break;
+    case G_LISTENING:
+      eyeBox(x, Y - 2, 24, 34);
+      break;
+    case G_SLEEPY:
+      eyeBox(x, Y + 8, 26, 5);
+      break;
+    case G_LOVE:
+      heart(x, Y - 4, 7 + ((age / 400) % 2));
+      break;
+    case G_SHAKE:
+    case G_SPEAKING:
+    case G_NEUTRAL:
+    default:
+      eyeBox(x, Y, 24, 32);
+      break;
+    }
+  }
+  // Small accents.
+  if (e == G_CONFUSED)
+    oled.drawStr(118, 12, "?");
+  if (e == G_THINKING) {
+    int n = (now / 400) % 4;
+    for (int i = 0; i < n; i++)
+      oled.drawDisc(104 + i * 7, 8, 2);
+  }
+  if (e == G_SLEEPY)
+    oled.drawStr(110 + ((now / 600) % 2) * 3, 12, "z");
+  if (e == G_SPEAKING) {
+    int h = 2 + ((now / 110) * 7919 % 6);
+    oled.drawRBox(56, 47 - h / 2, 16, h, h > 3 ? 2 : 0);
+  }
+  if (e == G_LISTENING)
+    for (int i = 0; i < 5; i++) {
+      int h = 2 + ((now / 90 + i * 3) * 2654435761u >> 28) % 7;
+      oled.drawBox(52 + i * 5, 48 - h / 2, 3, h);
+    }
+}
+
+static void drawCode(const char *code) {
+  oled.setFont(u8g2_font_6x10_tf);
+  oled.drawStr(4, 11, "Bind at xiaozhi.me");
+  oled.setFont(u8g2_font_logisoso22_tn);
+  int w = oled.getStrWidth(code);
+  oled.drawStr((128 - w) / 2, 42, code);
+  oled.setFont(u8g2_font_5x7_tf);
+}
+
+// ---------------------------------------------------------------- task
+static Gesture baseGesture(Base b) {
+  switch (b) {
+  case B_LISTENING:
+    return G_LISTENING;
+  case B_THINKING:
+    return G_THINKING;
+  case B_SPEAKING:
+    return G_SPEAKING;
+  default:
+    return G_NEUTRAL;
+  }
+}
+
+static void faceTask(void *) {
+  uint32_t prev = millis(), lastDraw = 0, nextGlance = millis() + 8000, glanceEnd = 0;
+  Pose glance = {0, 0};
+  bool wasArmed = false;
+  for (;;) {
+    uint32_t now = millis();
+    uint32_t dt = now - prev;
+    prev = now;
+    if (scanRequest) {
+      scanRequest = false;
+      i2cScan();
+    }
+    FaceState s;
+    portENTER_CRITICAL(&faceMux);
+    // Expire finished gestures, eyes and looks.
+    if (fs.gestureActive &&
+        now - fs.gestureStart > gestureLength(fs.gesture) + GESTURES[fs.gesture].holdMs)
+      fs.gestureActive = false;
+    if (fs.eyesActive &&
+        now - fs.eyesStart > gestureLength(fs.eyes) + GESTURES[fs.eyes].holdMs)
+      fs.eyesActive = false;
+    if (fs.lookActive && now - fs.lookStart > LOOK_HOLD_MS)
+      fs.lookActive = false;
+    // Idle for a long time: get sleepy (local fallback, not AI logic).
+    if (fs.base == B_IDLE && !fs.gestureActive && now - fs.lastActivity > SLEEP_AFTER_MS) {
+      fs.gesture = fs.eyes = G_SLEEPY;
+      fs.gestureStart = fs.eyesStart = now;
+      fs.gestureActive = fs.eyesActive = true;
+      fs.lastActivity = now;
+    }
+    s = fs;
+    portEXIT_CRITICAL(&faceMux);
+
+    // Target pose: look command > emotion gesture > base state (+ idle glances).
+    Pose target;
+    if (s.lookActive)
+      target = s.look;
+    else if (s.gestureActive)
+      target = gesturePose(s.gesture, now - s.gestureStart);
+    else {
+      target = gesturePose(baseGesture(s.base), now - s.baseStart);
+      if (s.base == B_IDLE) {
+        if (int32_t(now - nextGlance) >= 0) {
+          glance = {int(esp_random() % 21) - 10, int(esp_random() % 9) - 4};
+          glanceEnd = now + 1800;
+          nextGlance = now + 7000 + esp_random() % 9000;
+        }
+        if (int32_t(glanceEnd - now) > 0)
+          target = glance;
+      }
+    }
+    target = clampPose(target);
+    int step = clampi(int(dt * MAX_STEP_PER_20MS / 20), 1, 3 * MAX_STEP_PER_20MS);
+    int np = approach(servoPos[0], target.pan, step);
+    int nt = approach(servoPos[1], target.tilt, step);
+    bool armed = servoArmed && hasPwm;
+    if (armed && !wasArmed) {
+      pcaInit();
+      servoPos[0] = servoPos[1] = 0; // start from neutral
+      writeServos();
+      Serial.println("Servos ARMED at neutral");
+    } else if (!armed && wasArmed && hasPwm) {
+      pcaWrite(SERVO_CH_PAN, -1);
+      pcaWrite(SERVO_CH_TILT, -1);
+      Serial.println("Servos DISARMED (outputs off)");
+    } else if (armed && (np != servoPos[0] || nt != servoPos[1])) {
+      servoPos[0] = np;
+      servoPos[1] = nt;
+      writeServos();
+    }
+    if (!armed) {
+      servoPos[0] = np; // keep the virtual head moving for the eyes
+      servoPos[1] = nt;
+    }
+    wasArmed = armed;
+
+    if (hasOled && now - lastDraw >= 80) {
+      lastDraw = now;
+      Gesture e = s.eyesActive ? s.eyes : baseGesture(s.base);
+      uint32_t age = s.eyesActive ? now - s.eyesStart : now - s.baseStart;
+      oled.clearBuffer();
+      oled.setFont(u8g2_font_5x7_tf);
+      if (s.code[0])
+        drawCode(s.code);
+      else
+        drawEyes(e, now, age, -servoPos[0] / 6, -servoPos[1] / 5);
+      oled.drawStr(2, 63, s.status);
+      oled.sendBuffer();
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+// ---------------------------------------------------------------- API
+void initFace() {
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL, I2C_HZ);
+  i2cScan();
+  if (hasOled) {
+    oled.setBusClock(I2C_HZ);
+    oled.begin();
+  }
+  if (hasPwm) {
+    pcaInit();
+    pcaWrite(SERVO_CH_PAN, -1); // outputs off until armed
+    pcaWrite(SERVO_CH_TILT, -1);
+  }
+  Preferences p;
+  p.begin("mochi", true);
+  servoArmed = p.getBool("servo", false);
+  p.end();
+  Serial.printf("Servo outputs: %s (send 'arm' / 'disarm')\n",
+                servoArmed ? "ARMED (saved)" : "DISARMED");
+  fs.lastActivity = fs.baseStart = millis();
+  xTaskCreatePinnedToCore(faceTask, "face", 6144, nullptr, 2, nullptr, 0);
+}
+
+void servoArm(bool on) {
+  Preferences p;
+  p.begin("mochi", false);
+  p.putBool("servo", on);
+  p.end();
+  servoArmed = on;
+  if (!hasPwm)
+    Serial.println("PCA9685 not detected: nothing to arm");
+}
+
+void faceReact(Gesture g, Source src) {
+  uint32_t now = millis();
+  portENTER_CRITICAL(&faceMux);
+  fs.lastActivity = now;
+  fs.eyes = g;
+  fs.eyesStart = now;
+  fs.eyesActive = g != G_NEUTRAL;
+  // An llm emotion right after an MCP gesture (e.g. a nod) changes the eyes
+  // only, so it does not cancel the deliberate head movement.
+  bool keepMotion = src == SRC_EMOTION && fs.gestureActive && now - fs.lastMcp < 3000;
+  if (!keepMotion) {
+    fs.gesture = g;
+    fs.gestureStart = now;
+    fs.gestureActive = g != G_NEUTRAL;
+    fs.lookActive = false;
+  }
+  if (src == SRC_MCP)
+    fs.lastMcp = now;
+  portEXIT_CRITICAL(&faceMux);
+  static const char *srcName[] = {"local", "emotion", "mcp"};
+  Serial.printf("REACT %s (%s)%s\n", GESTURE_NAMES[g], srcName[src],
+                keepMotion ? " eyes only" : "");
+}
+
+void faceBase(Base b) {
+  portENTER_CRITICAL(&faceMux);
+  if (fs.base != b) {
+    fs.base = b;
+    fs.baseStart = millis();
+  }
+  fs.lastActivity = millis();
+  if (b != B_IDLE && fs.gestureActive && fs.gesture == G_SLEEPY)
+    fs.gestureActive = fs.eyesActive = false; // wake up
+  portEXIT_CRITICAL(&faceMux);
+}
+
+void faceLook(LookDir d) {
+  portENTER_CRITICAL(&faceMux);
+  fs.look = lookPose(d);
+  fs.lookStart = fs.lastActivity = millis();
+  fs.lookActive = d != LOOK_CENTER;
+  fs.lastMcp = millis();
+  if (fs.gestureActive && fs.gesture == G_SLEEPY)
+    fs.gestureActive = fs.eyesActive = false;
+  portEXIT_CRITICAL(&faceMux);
+  Serial.printf("LOOK pan=%d tilt=%d\n", lookPose(d).pan, lookPose(d).tilt);
+}
+
+void faceStatus(const char *s) {
+  portENTER_CRITICAL(&faceMux);
+  strlcpy(fs.status, s, sizeof(fs.status));
+  portEXIT_CRITICAL(&faceMux);
+}
+
+void faceCode(const char *c) {
+  portENTER_CRITICAL(&faceMux);
+  strlcpy(fs.code, c ? c : "", sizeof(fs.code));
+  portEXIT_CRITICAL(&faceMux);
+}
+
+void faceWake() {
+  portENTER_CRITICAL(&faceMux);
+  fs.lastActivity = millis();
+  if (fs.gestureActive && fs.gesture == G_SLEEPY)
+    fs.gestureActive = fs.eyesActive = false;
+  portEXIT_CRITICAL(&faceMux);
 }

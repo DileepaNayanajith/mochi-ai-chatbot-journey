@@ -1,0 +1,27 @@
+#pragma once
+// Final MOCHI wiring for the ESP32-S3 Zero (4 MB flash / 2 MB PSRAM).
+// Change pins here only; every other file uses these names.
+
+// Shared I2C bus: SH1106 OLED (0x3C) and PCA9685 servo driver (0x40).
+#define PIN_I2C_SDA 5
+#define PIN_I2C_SCL 6
+#define I2C_HZ 400000
+#define OLED_ADDR 0x3C
+#define PCA9685_ADDR 0x40
+
+// PCA9685 channels.
+#define SERVO_CH_PAN 0  // head rotation
+#define SERVO_CH_TILT 1 // head vertical movement
+
+// INMP441 microphone (L/R tied to GND -> left slot).
+#define PIN_MIC_BCLK 8
+#define PIN_MIC_WS 9
+#define PIN_MIC_SD 11
+
+// MAX98357A amplifier. DIN moved from GPIO14 to GPIO4.
+#define PIN_SPK_BCLK 12
+#define PIN_SPK_LRC 13
+#define PIN_SPK_DIN 4
+
+// TTP223 touch sensor, active HIGH.
+#define PIN_TOUCH 10

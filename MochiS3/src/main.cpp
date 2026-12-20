@@ -1,52 +1,155 @@
+// MOCHI S3: XiaoZhi WebSocket voice client with OLED eyes and pan/tilt head.
+// Protocol reference: https://github.com/78/xiaozhi-esp32/tree/main/docs
+// (ota.md, websocket.md, mcp-protocol.md). This is an independent Arduino
+// client, not the upstream ESP-IDF image.
 #include <Arduino.h>
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WebSocketsClient.h>
-#include <ArduinoJson.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <driver/i2s.h>
 #include <opus.h>
 #include "face.h"
+#include "pins.h"
 #include "roots.h"
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
 #include "secrets.example.h"
 #endif
+
+#define FW_VERSION "1.1.0"
+#define OTA_URL "https://api.tenclass.net/xiaozhi/ota/"
+#define MIC_RATE 16000
+#define FRAME_SAMPLES 960   // 60 ms at 16 kHz
+#define MAX_TALK_MS 15000
+#define SPEAKER_SHIFT 1     // playback attenuation (>> n); 0 = full scale
+#define HELLO_TIMEOUT_MS 10000
+
 SET_LOOP_TASK_STACK_SIZE(49152);
+
 WebSocketsClient ws;
-String uuid, mac, headers, sid;
-bool online = false, ready = false, recording = false, speaking = false,
-     armed = false;
-unsigned long lastEvent, started;
-OpusEncoder *enc;
-OpusDecoder *dec;
-int32_t raw[960];
+String uuid, mac, headers, sid, actChallenge;
+OpusEncoder *enc = nullptr;
+OpusDecoder *dec = nullptr;
+int32_t raw[FRAME_SAMPLES];
 int16_t pcm[2880], stereo[5760];
 uint8_t packet[1500];
+bool serialTalk = false;
+bool audioOk = false, ready = false, recording = false, speaking = false, armed = false;
+uint32_t lastEvent = 0, talkStart = 0, wsConnectedAt = 0;
+int spkRate = 24000, wsFailures = 0;
+
+enum NetState { NET_OFF, NET_WIFI, NET_OTA, NET_ACTIVATE, NET_WS };
+NetState net = NET_OFF;
+uint32_t netRetryAt = 0, otaBackoff = 10000;
+int actAttempts = 0;
+
+void setStatus(const char *s) {
+  faceStatus(s);
+  Serial.printf("STATUS %s\n", s);
+}
+
+// ---------------------------------------------------------------- audio
 bool audioBus(bool input) {
-  auto p = input ? I2S_NUM_0 : I2S_NUM_1;
+  i2s_port_t port = input ? I2S_NUM_0 : I2S_NUM_1;
   i2s_config_t c = {};
   c.mode = i2s_mode_t(I2S_MODE_MASTER | (input ? I2S_MODE_RX : I2S_MODE_TX));
-  c.sample_rate = input ? 16000 : 24000;
-  c.bits_per_sample =
-      input ? I2S_BITS_PER_SAMPLE_32BIT : I2S_BITS_PER_SAMPLE_16BIT;
-  c.channel_format =
-      input ? I2S_CHANNEL_FMT_ONLY_LEFT : I2S_CHANNEL_FMT_RIGHT_LEFT;
+  c.sample_rate = input ? MIC_RATE : spkRate;
+  c.bits_per_sample = input ? I2S_BITS_PER_SAMPLE_32BIT : I2S_BITS_PER_SAMPLE_16BIT;
+  c.channel_format = input ? I2S_CHANNEL_FMT_ONLY_LEFT : I2S_CHANNEL_FMT_RIGHT_LEFT;
   c.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   c.dma_buf_count = 6;
   c.dma_buf_len = 240;
   c.tx_desc_auto_clear = true;
   i2s_pin_config_t pins = {};
-  pins.mck_io_num = -1;
-  pins.bck_io_num = input ? 8 : 12;
-  pins.ws_io_num = input ? 9 : 13;
-  pins.data_in_num = input ? 11 : -1;
-  pins.data_out_num = input ? -1 : 14;
-  return i2s_driver_install(p, &c, 0, nullptr) == ESP_OK &&
-         i2s_set_pin(p, &pins) == ESP_OK;
+  pins.mck_io_num = I2S_PIN_NO_CHANGE;
+  pins.bck_io_num = input ? PIN_MIC_BCLK : PIN_SPK_BCLK;
+  pins.ws_io_num = input ? PIN_MIC_WS : PIN_SPK_LRC;
+  pins.data_in_num = input ? PIN_MIC_SD : I2S_PIN_NO_CHANGE;
+  pins.data_out_num = input ? I2S_PIN_NO_CHANGE : PIN_SPK_DIN;
+  return i2s_driver_install(port, &c, 0, nullptr) == ESP_OK &&
+         i2s_set_pin(port, &pins) == ESP_OK;
 }
+
+void playTone(int hz, int ms, int amp) {
+  const int chunk = 240;
+  int16_t buf[chunk * 2];
+  int total = spkRate * ms / 1000;
+  float phase = 0, inc = 2 * PI * hz / spkRate;
+  for (int done = 0; done < total; done += chunk) {
+    for (int i = 0; i < chunk; i++) {
+      int n = done + i;
+      float env = min(1.0f, min(n, total - n) / (spkRate * 0.01f)); // 10 ms fade
+      int16_t v = n < total ? int16_t(sinf(phase) * amp * max(0.0f, env)) : 0;
+      buf[2 * i] = buf[2 * i + 1] = v;
+      phase += inc;
+    }
+    size_t w;
+    i2s_write(I2S_NUM_1, buf, sizeof(buf), &w, pdMS_TO_TICKS(200));
+  }
+}
+
+void startupChime() {
+  playTone(880, 110, 2500);
+  playTone(1320, 140, 2500);
+  i2s_zero_dma_buffer(I2S_NUM_1);
+  Serial.println("SPEAKER test tone played (880 Hz + 1320 Hz)");
+}
+
+// Reads `ms` of microphone audio and prints DC, RMS and peak levels.
+void micTest(int ms, bool verbose) {
+  size_t n;
+  for (int i = 0; i < 4; i++) // discard start-up frames
+    i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, pdMS_TO_TICKS(100));
+  int frames = max(1, ms / 60);
+  double meanSum = 0, varSum = 0;
+  int peakAll = 0, zeroFrames = 0, good = 0;
+  for (int f = 0; f < frames; f++) {
+    n = 0;
+    i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, pdMS_TO_TICKS(200));
+    int samples = n / 4;
+    bool allZero = true;
+    double sum = 0, sq = 0;
+    for (int i = 0; i < samples; i++) {
+      int v = raw[i] >> 13;
+      allZero &= raw[i] == 0;
+      sum += v;
+      sq += double(v) * v;
+    }
+    if (!samples || allZero) {
+      zeroFrames++;
+      continue;
+    }
+    double mean = sum / samples, var = max(0.0, sq / samples - mean * mean);
+    int peak = 0;
+    for (int i = 0; i < samples; i++)
+      peak = max(peak, abs(int((raw[i] >> 13) - mean)));
+    if (verbose && f % 4 == 0) {
+      int bars = min(40, int(sqrt(var) / 40));
+      Serial.printf("MIC rms=%6.0f peak=%6d |", sqrt(var), peak);
+      for (int b = 0; b < bars; b++)
+        Serial.print('#');
+      Serial.println();
+    }
+    meanSum += mean;
+    varSum += var;
+    peakAll = max(peakAll, peak);
+    good++;
+  }
+  if (!good) {
+    Serial.println("MIC test: SILENT/no data (check BCLK 8, WS 9, SD 11, L/R=GND)");
+    return;
+  }
+  double mean = meanSum / good, rms = sqrt(varSum / good);
+  const char *verdict = rms < 2 ? "VERY LOW (check wiring)" : "OK (signal present)";
+  Serial.printf("MIC test %d ms: dc=%.0f rms=%.0f peak=%d frames=%d/%d -> %s\n", ms, mean, rms,
+                peakAll, good, frames, verdict);
+}
+
+// ---------------------------------------------------------------- identity
 void identity() {
   mac = WiFi.macAddress();
   mac.toLowerCase();
@@ -69,111 +172,194 @@ void identity() {
   }
   n.end();
 }
-bool post(bool activation, JsonDocument &out) {
+
+// POST to the OTA endpoint (activation=false) or its activate path.
+// Returns the HTTP status (negative on transport failure).
+int otaPost(bool activation, JsonDocument &out) {
   WiFiClientSecure tls;
   tls.setCACert(roots);
   HTTPClient h;
-  String url = "https://api.tenclass.net/xiaozhi/ota/";
+  String url = OTA_URL;
   if (activation)
     url += "activate";
   if (!h.begin(tls, url))
-    return false;
-  h.setUserAgent("mochi-s3/1.0.0");
+    return -100;
+  h.setTimeout(activation ? 15000 : 10000);
+  h.setUserAgent("mochi-s3/" FW_VERSION);
   h.addHeader("Device-Id", mac);
   h.addHeader("Client-Id", uuid);
   h.addHeader("Activation-Version", "1");
   h.addHeader("Content-Type", "application/json");
   h.addHeader("Accept-Language", "en-US");
-  JsonDocument info;
   String body = "{}";
   if (!activation) {
+    JsonDocument info;
     info["version"] = 2;
-    info["mac_address"] = mac;
-    info["chip_model_name"] = "esp32s3";
+    info["language"] = "en-US";
     info["flash_size"] = ESP.getFlashChipSize();
+    info["minimum_free_heap_size"] = String(ESP.getMinFreeHeap());
+    info["mac_address"] = mac;
+    info["uuid"] = uuid;
+    info["chip_model_name"] = "esp32s3";
     info["application"]["name"] = "mochi";
-    info["application"]["version"] = "1.0.0";
+    info["application"]["version"] = FW_VERSION;
+    info["application"]["compile_time"] = __DATE__ "T" __TIME__ "Z";
+    info["display"]["monochrome"] = true;
+    info["display"]["width"] = 128;
+    info["display"]["height"] = 64;
     info["board"]["type"] = "mochi-s3";
+    info["board"]["name"] = "mochi-s3";
+    info["board"]["ssid"] = WiFi.SSID();
+    info["board"]["rssi"] = WiFi.RSSI();
+    info["board"]["ip"] = WiFi.localIP().toString();
     info["board"]["mac"] = mac;
+    info["protocol"]["features"]["mcp"] = true;
+    info["protocol"]["features"]["aec"] = false;
     serializeJson(info, body);
   }
   int code = h.POST(body);
-  Serial.printf("Bootstrap HTTP %d\n", code);
-  bool ok = code == 200 && (activation || !deserializeJson(out, h.getString()));
+  String resp = code > 0 ? h.getString() : String();
   h.end();
-  return ok;
+  Serial.printf("%s HTTP %d (%u bytes)\n", activation ? "Activate" : "OTA", code, resp.length());
+  if (code == 200 && !activation && deserializeJson(out, resp))
+    return -200; // invalid JSON
+  return code;
 }
+
+// ---------------------------------------------------------------- websocket
 void sendDoc(JsonDocument &d) {
   String s;
   serializeJson(d, s);
   ws.sendTXT(s);
 }
+
+void addTool(JsonArray tools, const char *name, const char *desc, const char *prop,
+             const char *const *values, int count) {
+  auto t = tools.add<JsonObject>();
+  t["name"] = name;
+  t["description"] = desc;
+  auto s = t["inputSchema"].to<JsonObject>();
+  s["type"] = "object";
+  s["required"].to<JsonArray>().add(prop);
+  auto g = s["properties"][prop].to<JsonObject>();
+  g["type"] = "string";
+  for (int i = 0; i < count; i++)
+    g["enum"].add(values[i]);
+}
+
+// Device-side MCP server (legacy 2024-11-05 flow). Unknown methods, including
+// server/discover from dual-version gateways, get -32601 so they fall back.
 void mcp(JsonVariant p) {
   if (p["id"].isNull())
-    return;
+    return; // notification
   JsonDocument d;
   d["type"] = "mcp";
   d["session_id"] = sid;
   auto q = d["payload"].to<JsonObject>();
-  q["id"] = p["id"];
   q["jsonrpc"] = "2.0";
+  q["id"] = p["id"];
   String method = p["method"] | "";
+  String tool = p["params"]["name"] | "";
+  Serial.printf("MCP <- %s %s\n", method.c_str(), tool.c_str());
   auto r = q["result"].to<JsonObject>();
+  auto reply = [&](const char *text, bool err) {
+    auto a = r["content"].to<JsonArray>().add<JsonObject>();
+    a["type"] = "text";
+    a["text"] = text;
+    r["isError"] = err;
+  };
   if (method == "initialize") {
     r["protocolVersion"] = "2024-11-05";
     r["capabilities"]["tools"].to<JsonObject>();
     r["serverInfo"]["name"] = "mochi";
-    r["serverInfo"]["version"] = "1.0";
+    r["serverInfo"]["version"] = FW_VERSION;
   } else if (method == "tools/list") {
-    auto t = r["tools"].to<JsonArray>().add<JsonObject>();
-    t["name"] = "self.robot.react";
-    t["description"] = "Choose a brief face and head gesture matching the "
-                       "user's meaning before replying.";
-    auto s = t["inputSchema"].to<JsonObject>();
-    s["type"] = "object";
-    s["required"].to<JsonArray>().add("gesture");
-    auto g = s["properties"]["gesture"].to<JsonObject>();
-    g["type"] = "string";
-    for (auto v :
-         {"happy", "sad", "surprised", "curious", "nod", "shake", "neutral"})
-      g["enum"].add(v);
-  } else if (method == "tools/call" &&
-             p["params"]["name"] == "self.robot.react") {
-    const char *v = p["params"]["arguments"]["gesture"] | "neutral";
-    react(v);
-    auto a = r["content"].to<JsonArray>().add<JsonObject>();
-    a["type"] = "text";
-    a["text"] = "OK";
+    auto tools = r["tools"].to<JsonArray>();
+    const char *gestures[G_COUNT];
+    for (int i = 0; i < G_COUNT; i++)
+      gestures[i] = GESTURE_NAMES[i];
+    addTool(tools, "self.robot.react",
+            "Physically express Mochi's feeling with OLED eyes and a smooth head movement. "
+            "Call it once, before or while replying, whenever the conversation has emotional "
+            "meaning. Choose from the meaning of the whole conversation, not single words: "
+            "happy or excited for good news and achievements, sad for bad news or when the "
+            "user is hurting (show sympathy), angry only for playful indignation, surprised "
+            "for unexpected news, curious for interesting questions, confused when unclear, "
+            "thinking while reasoning, love for affection or thanks, sleepy when tired or "
+            "saying good night, nod when you agree or say yes, shake when you disagree or say "
+            "no, neutral otherwise.",
+            "gesture", gestures, G_COUNT);
+    static const char *dirs[] = {"left", "right", "up", "down", "center"};
+    addTool(tools, "self.robot.look",
+            "Turn Mochi's head in a direction when the user asks it to look somewhere. "
+            "Movement is bounded and returns to center after a few seconds.",
+            "direction", dirs, 5);
+  } else if (method == "tools/call" && tool == "self.robot.react") {
+    Gesture g;
+    const char *v = p["params"]["arguments"]["gesture"] | "";
+    if (gestureFromName(v, g)) {
+      faceReact(g, SRC_MCP);
+      reply("true", false);
+    } else
+      reply("unknown gesture", true);
+  } else if (method == "tools/call" && tool == "self.robot.look") {
+    LookDir dir = lookFromName(p["params"]["arguments"]["direction"] | "");
+    if (dir != LOOK_BAD) {
+      faceLook(dir);
+      reply("true", false);
+    } else
+      reply("unknown direction", true);
   } else {
     q.remove("result");
     q["error"]["code"] = -32601;
-    q["error"]["message"] = "Unsupported method";
+    q["error"]["message"] = "Method not found";
   }
   sendDoc(d);
 }
+
+void endSpeaking() {
+  speaking = false;
+  faceBase(B_IDLE);
+  setStatus("HOLD TO TALK");
+}
+
 void eventWS(WStype_t type, uint8_t *data, size_t len) {
   lastEvent = millis();
-  if (type == WStype_DISCONNECTED) {
+  switch (type) {
+  case WStype_DISCONNECTED:
+    if (wsConnectedAt || ready)
+      Serial.println("WS disconnected");
+    if (!ready)
+      wsFailures++;
     ready = recording = speaking = armed = false;
-    status = "RECONNECT";
+    wsConnectedAt = 0;
+    faceBase(B_IDLE);
+    setStatus("RECONNECTING");
     return;
-  }
-  if (type == WStype_CONNECTED) {
-    ws.sendTXT(
-        R"({"type":"hello","version":1,"features":{"mcp":true},"transport":"websocket","audio_params":{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}})");
+  case WStype_CONNECTED:
+    Serial.println("WS connected, sending hello");
+    wsConnectedAt = millis();
+    ws.sendTXT(R"({"type":"hello","version":1,"features":{"mcp":true},"transport":"websocket",)"
+               R"("audio_params":{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}})");
     return;
-  }
-  if (type == WStype_BIN && ready && dec && !recording) {
+  case WStype_BIN: {
+    if (!ready || !dec || recording)
+      return;
     int n = opus_decode(dec, data, len, pcm, 2880, 0);
     if (n <= 0)
       return;
     for (int i = 0; i < n; i++)
-      stereo[2 * i] = stereo[2 * i + 1] = pcm[i] / 3;
+      stereo[2 * i] = stereo[2 * i + 1] = pcm[i] >> SPEAKER_SHIFT;
     size_t sent;
     i2s_write(I2S_NUM_1, stereo, n * 4, &sent, pdMS_TO_TICKS(200));
     return;
   }
-  if (type != WStype_TEXT || len > 16384)
+  case WStype_TEXT:
+    break;
+  default:
+    return;
+  }
+  if (len > 16384)
     return;
   JsonDocument d;
   if (deserializeJson(d, data, len))
@@ -182,7 +368,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
   if (t == "hello") {
     int rate = d["audio_params"]["sample_rate"] | 24000;
     if (rate != 24000 && rate != 16000) {
-      status = "RATE ERROR";
+      setStatus("RATE ERROR");
       return;
     }
     if (dec)
@@ -190,47 +376,52 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     int err;
     dec = opus_decoder_create(rate, 1, &err);
     sid = d["session_id"] | "";
-    ready =
-        dec && sid.length() && i2s_set_sample_rates(I2S_NUM_1, rate) == ESP_OK;
-    status = ready ? "HOLD TO TALK" : "HELLO ERROR";
-  } else if (t == "llm" && d["emotion"].is<const char *>())
-    react(d["emotion"]);
-  else if (t == "mcp")
+    if (rate != spkRate && i2s_set_sample_rates(I2S_NUM_1, rate) == ESP_OK)
+      spkRate = rate;
+    ready = dec && spkRate == rate;
+    Serial.printf("Server hello: session=%s downlink=%d Hz\n", sid.c_str(), rate);
+    if (ready)
+      wsFailures = 0;
+    setStatus(ready ? "HOLD TO TALK" : "HELLO ERROR");
+  } else if (t == "llm") {
+    const char *emo = d["emotion"] | "";
+    Gesture g;
+    if (*emo) {
+      bool known = gestureFromName(emo, g);
+      Serial.printf("EMOTION %s%s\n", emo, known ? "" : " (unmapped -> neutral)");
+      faceReact(g, SRC_EMOTION);
+    }
+  } else if (t == "stt") {
+    Serial.printf("USER: %s\n", (const char *)(d["text"] | ""));
+    faceBase(B_THINKING);
+  } else if (t == "mcp") {
     mcp(d["payload"]);
-  else if (t == "tts") {
-    if (d["state"] == "start") {
+  } else if (t == "tts") {
+    String st = d["state"] | "";
+    if (st == "start") {
       speaking = true;
-      recording = false;
-      armed = false;
-      status = "SPEAKING";
+      recording = armed = false;
+      faceBase(B_SPEAKING);
+      setStatus("SPEAKING");
+    } else if (st == "sentence_start") {
+      Serial.printf("MOCHI: %s\n", (const char *)(d["text"] | ""));
+    } else if (st == "stop") {
+      i2s_zero_dma_buffer(I2S_NUM_1);
+      endSpeaking();
     }
-    if (d["state"] == "stop") {
-      speaking = false;
-      status = "HOLD TO TALK";
-    }
+  } else if (t == "alert") {
+    Serial.printf("ALERT %s: %s\n", (const char *)(d["status"] | ""),
+                  (const char *)(d["message"] | ""));
   }
 }
-bool connectAI() {
-  JsonDocument d;
-  if (!post(false, d)) {
-    status = "OTA ERROR";
-    return false;
-  }
-  if (!d["activation"].isNull()) {
-    status = String("Pair ") + (d["activation"]["code"] | "?");
-    Serial.println(status);
-    tick();
-    delay(200);
-    for (int i = 0; i < 30; i++) {
-      delay(3000);
-      if (post(true, d))
-        break;
-    }
-    return false;
-  }
+
+// Reads the OTA response and starts the WebSocket. Returns false on error.
+bool startWebSocket(JsonDocument &d) {
   String url = d["websocket"]["url"] | "";
   if (!url.startsWith("wss://") || (d["websocket"]["version"] | 1) != 1) {
-    status = "NEED WSS V1";
+    Serial.printf("OTA response has no usable websocket (mqtt=%d websocket=%d)\n",
+                  !d["mqtt"].isNull(), !d["websocket"].isNull());
+    setStatus("NEED WSS V1");
     return false;
   }
   int slash = url.indexOf('/', 6);
@@ -238,14 +429,14 @@ bool connectAI() {
     return false;
   String host = url.substring(6, slash), path = url.substring(slash),
          token = d["websocket"]["token"] | "";
-  int colon = host.indexOf(':');
-  int port = 443;
+  int port = 443, colon = host.indexOf(':');
   if (colon > 0) {
     port = host.substring(colon + 1).toInt();
     host.remove(colon);
   }
-  headers = "Device-Id: " + mac + "\r\nClient-Id: " + uuid +
-            "\r\nProtocol-Version: 1";
+  Serial.printf("WebSocket %s:%d%s (token %s)\n", host.c_str(), port, path.c_str(),
+                token.length() ? "present" : "none");
+  headers = "Device-Id: " + mac + "\r\nClient-Id: " + uuid + "\r\nProtocol-Version: 1";
   if (token.length()) {
     headers += "\r\nAuthorization: ";
     if (token.indexOf(' ') == -1)
@@ -255,10 +446,70 @@ bool connectAI() {
   ws.beginSslWithCA(host.c_str(), port, path.c_str(), roots, "");
   ws.setExtraHeaders(headers.c_str());
   ws.onEvent(eventWS);
-  ws.setReconnectInterval(5000);
-  status = "CONNECTING";
+  ws.setReconnectInterval(4000);
+  ws.enableHeartbeat(25000, 8000, 2);
+  wsFailures = 0;
+  wsConnectedAt = 0;
+  setStatus("CONNECTING");
   return true;
 }
+
+void otaStep() {
+  JsonDocument d;
+  setStatus("CHECKING XIAOZHI");
+  int code = otaPost(false, d);
+  if (code != 200) {
+    setStatus("OTA ERROR");
+    netRetryAt = millis() + otaBackoff;
+    Serial.printf("OTA retry in %u s\n", (unsigned)(otaBackoff / 1000));
+    otaBackoff = min<uint32_t>(otaBackoff * 2, 300000);
+    return;
+  }
+  otaBackoff = 10000;
+  Serial.printf("OTA keys: websocket=%d mqtt=%d activation=%d firmware=%d server_time=%d\n",
+                !d["websocket"].isNull(), !d["mqtt"].isNull(), !d["activation"].isNull(),
+                !d["firmware"].isNull(), !d["server_time"].isNull());
+  if (!d["activation"].isNull()) {
+    String c = d["activation"]["code"] | "?";
+    actChallenge = d["activation"]["challenge"] | "";
+    Serial.printf("ACTIVATION CODE: %s  (add the device at https://xiaozhi.me)\n", c.c_str());
+    String msg = d["activation"]["message"] | "";
+    if (msg.length())
+      Serial.printf("Activation message: %s\n", msg.c_str());
+    faceCode(c.c_str());
+    setStatus("ENTER CODE ON XIAOZHI.ME");
+    net = NET_ACTIVATE;
+    actAttempts = 0;
+    netRetryAt = millis() + 3000;
+    return;
+  }
+  faceCode("");
+  if (startWebSocket(d))
+    net = NET_WS;
+  else
+    netRetryAt = millis() + 60000;
+}
+
+void activateStep() {
+  JsonDocument d;
+  int code = otaPost(true, d);
+  actAttempts++;
+  if (code == 200) {
+    Serial.println("Activation complete");
+    faceCode("");
+    net = NET_OTA;
+    netRetryAt = millis();
+    return;
+  }
+  if (actAttempts >= 10) { // re-query OTA, as upstream firmware does
+    net = NET_OTA;
+    netRetryAt = millis() + 1000;
+    return;
+  }
+  netRetryAt = millis() + (code == 202 ? 3000 : 10000);
+}
+
+// ---------------------------------------------------------------- talk
 void listen(bool start) {
   JsonDocument d;
   d["type"] = "listen";
@@ -268,9 +519,10 @@ void listen(bool start) {
   sendDoc(d);
   recording = start;
   armed = false;
-  status = start ? "LISTENING" : "THINKING";
+  faceBase(start ? B_LISTENING : B_THINKING);
+  setStatus(start ? "LISTENING" : "THINKING");
   if (start) {
-    started = millis();
+    talkStart = millis();
     opus_encoder_ctl(enc, OPUS_RESET_STATE);
     size_t n;
     for (int i = 0; i < 8; i++) {
@@ -280,84 +532,236 @@ void listen(bool start) {
     }
   }
 }
+
+void abortSpeaking() {
+  JsonDocument d;
+  d["type"] = "abort";
+  d["session_id"] = sid;
+  d["reason"] = "wake_word_detected";
+  sendDoc(d);
+  i2s_zero_dma_buffer(I2S_NUM_1);
+  speaking = false;
+  Serial.println("Barge-in: aborted TTS");
+}
+
+// ---------------------------------------------------------------- serial
+void printStatus() {
+  Serial.printf("FW %s | chip %s rev %d | flash %u MB | PSRAM %u KB (free %u KB) | heap free "
+                "%u KB (min %u KB)\n",
+                FW_VERSION, ESP.getChipModel(), ESP.getChipRevision(),
+                (unsigned)(ESP.getFlashChipSize() >> 20), (unsigned)(ESP.getPsramSize() >> 10),
+                (unsigned)(ESP.getFreePsram() >> 10), (unsigned)(ESP.getFreeHeap() >> 10),
+                (unsigned)(ESP.getMinFreeHeap() >> 10));
+  Serial.printf("WiFi %s rssi %d | net state %d | ws ready %d | servos %s\n",
+                WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "down",
+                WiFi.RSSI(), int(net), ready, servoArmed ? "armed" : "disarmed");
+}
+
+void serialCommand(String v) {
+  v.trim();
+  v.toLowerCase();
+  if (!v.length())
+    return;
+  Gesture g;
+  if (v == "help") {
+    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | "
+                   "scan | mic | tone | talk | send | status | reboot | forget");
+    Serial.print("Gestures:");
+    for (auto n : GESTURE_NAMES)
+      Serial.printf(" %s", n);
+    Serial.println();
+  } else if (gestureFromName(v.c_str(), g))
+    faceReact(g, SRC_LOCAL);
+  else if (v.startsWith("look ")) {
+    LookDir d = lookFromName(v.substring(5).c_str());
+    if (d == LOOK_BAD)
+      Serial.println("look left|right|up|down|center");
+    else
+      faceLook(d);
+  } else if (v == "arm")
+    servoArm(true);
+  else if (v == "disarm")
+    servoArm(false);
+  else if (v == "scan")
+    scanRequest = true;
+  else if (v == "mic")
+    micTest(3000, true);
+  else if (v == "tone")
+    startupChime();
+  else if (v == "status")
+    printStatus();
+  else if (v == "talk" && ready && !recording) {
+    serialTalk = true; // speak now; 'send' ends the turn
+    listen(true);
+  } else if (v == "send")
+    serialTalk = false;
+  else if (v == "reboot")
+    ESP.restart();
+  else if (v == "forget") { // new XiaoZhi identity (needs re-binding)
+    Preferences n;
+    n.begin("mochi", false);
+    n.remove("id");
+    n.end();
+    Serial.println("Client-Id cleared; rebooting");
+    delay(200);
+    ESP.restart();
+  } else
+    Serial.printf("Unknown command '%s' (try help)\n", v.c_str());
+}
+
+// ---------------------------------------------------------------- main
 void setup() {
   Serial.begin(115200);
-  delay(900);
-  pinMode(10, INPUT_PULLDOWN);
+  Serial.setTimeout(30);
+  uint32_t t0 = millis();
+  while (!Serial && millis() - t0 < 1500)
+    delay(10);
+  Serial.printf("\n=== MOCHI S3 %s ===\n", FW_VERSION);
+  Serial.printf("Reset reason: %d\n", int(esp_reset_reason()));
+  printStatus();
+  pinMode(PIN_TOUCH, INPUT_PULLDOWN);
   initFace();
-  tick();
-  if (!strlen(WIFI_NAME)) {
-    status = "SERIAL DEMO";
-    return;
-  }
-  if (!audioBus(true) || !audioBus(false)) {
-    status = "I2S ERROR";
-    return;
+  setStatus("HARDWARE TEST");
+  audioOk = audioBus(true) && audioBus(false);
+  if (!audioOk)
+    setStatus("I2S ERROR");
+  else {
+    startupChime();
+    micTest(1000, false);
   }
   int err;
-  enc = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &err);
+  enc = opus_encoder_create(MIC_RATE, 1, OPUS_APPLICATION_VOIP, &err);
   if (!enc) {
-    status = "OPUS ERROR";
+    setStatus("OPUS ERROR");
     return;
   }
   opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(1));
   opus_encoder_ctl(enc, OPUS_SET_BITRATE(20000));
+  Serial.printf("Opus encoder ready, heap free %u KB\n", (unsigned)(ESP.getFreeHeap() >> 10));
+  faceReact(G_HAPPY, SRC_LOCAL);
+  if (!strlen(WIFI_NAME)) {
+    setStatus("SERIAL DEMO (NO WIFI)");
+    return;
+  }
   WiFi.mode(WIFI_STA);
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    static uint8_t lastReason = 0;
+    uint8_t r = info.wifi_sta_disconnected.reason;
+    if (r != lastReason) // avoid flooding while retrying
+      Serial.printf("WiFi disconnected, reason %u\n", r);
+    lastReason = r;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  {
+    int found = WiFi.scanNetworks();
+    int match = -1;
+    for (int i = 0; i < found; i++)
+      if (WiFi.SSID(i) == WIFI_NAME)
+        match = i;
+    if (match >= 0)
+      Serial.printf("WiFi scan: %d networks, configured SSID visible (rssi %d, ch %d)\n", found,
+                    WiFi.RSSI(match), WiFi.channel(match));
+    else
+      Serial.printf("WiFi scan: %d networks, configured SSID NOT visible (2.4 GHz only)\n",
+                    found);
+    WiFi.scanDelete();
+  }
   WiFi.setAutoReconnect(true);
+  WiFi.setSleep(false);
   WiFi.begin(WIFI_NAME, WIFI_PASS);
   identity();
+  Serial.printf("Device-Id %s\n", mac.c_str());
   configTime(0, 0, "pool.ntp.org", "time.google.com");
-  status = "WIFI / CLOCK";
+  net = NET_WIFI;
+  setStatus("WIFI / CLOCK");
 }
+
 void loop() {
-  tick();
-  if (Serial.available()) {
-    String v = Serial.readStringUntil('\n');
-    v.trim();
-    if (v.length())
-      react(v.c_str());
+  if (Serial.available())
+    serialCommand(Serial.readStringUntil('\n'));
+
+  // Touch edges are logged for hardware verification.
+  static bool lastTouch = false;
+  bool held = digitalRead(PIN_TOUCH);
+  if (held != lastTouch) {
+    lastTouch = held;
+    Serial.printf("TOUCH %d\n", held);
+    if (held)
+      faceWake();
   }
-  if (online && WiFi.status() != WL_CONNECTED) {
-    ws.disconnect();
-    recording = ready = speaking = online = armed = false;
-    status = "WIFI LOST";
-  }
-  if (!enc || WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
-    delay(5);
+
+  if (net == NET_OFF || !enc) {
+    delay(10);
     return;
   }
-  if (!online) {
-    static uint32_t retry = 0;
-    if (int32_t(millis() - retry) >= 0) {
-      online = connectAI();
-      retry = millis() + 15000;
+  if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
+    if (net != NET_WIFI) {
+      ws.disconnect();
+      ready = recording = speaking = armed = false;
+      net = NET_WIFI;
+      faceBase(B_IDLE);
+      setStatus("WIFI LOST");
     }
-    delay(5);
+    delay(10);
     return;
   }
-  ws.loop();
-  if (speaking && millis() - lastEvent > 15000) {
-    speaking = false;
-    status = "HOLD TO TALK";
+  if (net == NET_WIFI) {
+    Serial.printf("WiFi up %s, clock synced\n", WiFi.localIP().toString().c_str());
+    net = NET_OTA;
+    netRetryAt = millis();
   }
-  if (!ready || speaking) {
+  if (net == NET_OTA || net == NET_ACTIVATE) {
+    if (int32_t(millis() - netRetryAt) >= 0)
+      net == NET_OTA ? otaStep() : activateStep();
+    delay(10);
+    return;
+  }
+
+  // NET_WS
+  ws.loop();
+  if (wsConnectedAt && !ready && millis() - wsConnectedAt > HELLO_TIMEOUT_MS) {
+    Serial.println("No server hello in time; reconnecting");
+    wsConnectedAt = 0;
+    wsFailures++;
+    ws.disconnect();
+  }
+  if (wsFailures >= 4) { // token/URL may be stale: ask OTA again
+    Serial.println("Repeated WebSocket failures; refreshing OTA config");
+    ws.disconnect();
+    wsFailures = 0;
+    net = NET_OTA;
+    netRetryAt = millis() + 5000;
+    return;
+  }
+  if (speaking && millis() - lastEvent > 15000)
+    endSpeaking();
+  if (!ready) {
     delay(2);
     return;
   }
-  bool held = digitalRead(10);
   if (!held)
     armed = true;
+  if (speaking) {
+    if (held && armed) { // barge-in
+      abortSpeaking();
+      listen(true);
+    }
+    delay(2);
+    return;
+  }
   if (!recording && held && armed)
     listen(true);
-  if (recording && (!held || millis() - started > 15000))
+  bool talking = held || serialTalk;
+  if (recording && (!talking || millis() - talkStart > MAX_TALK_MS) && millis() - talkStart > 150) {
+    serialTalk = false;
     listen(false);
+  }
   if (recording) {
     size_t n = 0;
     i2s_read(I2S_NUM_0, raw, sizeof(raw), &n, pdMS_TO_TICKS(100));
     if (n == sizeof(raw)) {
-      for (int i = 0; i < 960; i++)
+      for (int i = 0; i < FRAME_SAMPLES; i++)
         pcm[i] = constrain(raw[i] >> 13, -32768, 32767);
-      int bytes = opus_encode(enc, pcm, 960, packet, sizeof(packet));
+      int bytes = opus_encode(enc, pcm, FRAME_SAMPLES, packet, sizeof(packet));
       if (bytes > 0)
         ws.sendBIN(packet, bytes);
     }

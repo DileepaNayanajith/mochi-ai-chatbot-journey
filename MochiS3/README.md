@@ -1,26 +1,123 @@
-# Mochi S3 • push to talk
-Standalone PlatformIO Arduino project. Open this folder, not the parent repository. Targets the 4 MB flash / 2 MB QSPI PSRAM S3 Zero. Do not reuse the ST7789 wiring from the parent project.
+# Mochi S3 • XiaoZhi desktop companion
 
-## Bring-up
-1. With power disconnected, wire the I2C devices first. Remove servo horns before applying power. Keep the head free to move. Boot centers both outputs near 1500 µs. Check mechanical clearance before attaching the head.
-2. Install PlatformIO IDE and Git. Build with PlatformIO or `pio run`. Upload with `pio run -t upload`. If USB is missing, hold BOOT while tapping RESET, then release BOOT. Reset after uploading.
-3. With no secrets file, open the serial monitor at 115200, newline mode. Check SH1106=1 PCA9685=1. Send happy, sad, surprised, curious, shake, nod or neutral individually. Both axes return to center. Reverse tilt mechanically if necessary. Stop power if there is binding or buzzing.
-4. Copy src/secrets.example.h to src/secrets.h. Enter 2.4 GHz Wi-Fi credentials locally. Rebuild and upload. Do not share the secrets file or the firmware containing it.
-5. Allow NTP and HTTPS. If a pairing code appears, bind it in your xiaozhi.me account. Wait for HOLD TO TALK. Hold touch while speaking (15 s limit), release for the reply. Audio goes to the cloud. English is the initial test language. Sinhala recognition is unverified.
-6. Suggested agent instruction — “You are Mochi. Reply briefly. Use self.robot.react once before a reply when appropriate. Celebrate good news with happy, acknowledge disappointment with sad, use curious for uncertainty, nod for agreement and shake for disagreement. Stay neutral when unsure.” Try “I passed my exam” and “I didn't pass my exam.” Check the serial reaction codes against src/motion.h. Gestures use the cloud's emotion or tool choice. No keyword guessing.
-7. Host check from this folder — `c++ -std=c++11 tests/motion.cpp -o /tmp/mochi-test && /tmp/mochi-test`.
+A standalone PlatformIO (Arduino) project for the MOCHI desktop robot. It runs on an ESP32-S3 Zero with 4 MB flash and 2 MB QSPI PSRAM. Open this folder in VS Code, not the parent repository.
 
-## Wiring
-|Part|Connections|
+MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on the touch sensor. It shows its emotions with OLED eyes and a pan/tilt head.
+
+## Final wiring
+
+| Part | Signal | ESP32-S3 Zero GPIO | Notes |
+|---|---|---|---|
+| SH1106 1.3" OLED 128x64 | SDA / SCL | 5 / 6 | I2C address 0x3C, VCC 3V3 |
+| PCA9685 servo driver | SDA / SCL | 5 / 6 | I2C address 0x40, 50 Hz, VCC 3V3, OE to GND |
+| PCA9685 CH0 | Pan servo | n/a | Head rotation |
+| PCA9685 CH1 | Tilt servo | n/a | Head up/down |
+| INMP441 microphone | BCLK (SCK) | 8 | VDD 3V3 |
+| | WS | 9 | |
+| | SD | 11 | |
+| | L/R | GND | Left slot |
+| MAX98357A amplifier | BCLK | 12 | VIN external 5 V |
+| | LRC | 13 | |
+| | DIN | **4** | Moved from GPIO14 to GPIO4 |
+| TTP223 touch | OUT | 10 | Active HIGH (hold to talk) |
+
+All pins are defined in one place, `src/pins.h`.
+
+### Power
+
+- Power the PCA9685 V+ and the MAX98357A VIN from an external regulated 5 V supply. 5 V 3–4 A is a good starting point for two MG90S servos plus the amplifier.
+- Join the external supply ground to the ESP32 ground. Never power the servos from the ESP32's 3V3 pin, the USB board supply or a GPIO.
+- Use 3.3 V pull-ups on the I2C bus. Keep the microphone away from the motors and the speaker.
+- Connect a 4 Ω speaker between the amplifier's + and − terminals only.
+
+## Build and flash
+
+PlatformIO comes with the VS Code extension. Its CLI is at `~/.platformio/penv/bin/pio`.
+
+```bash
+cd MochiS3
+pio run                      # compile
+pio run -t upload            # flash (auto-detects /dev/cu.usbmodem*)
+pio device monitor -b 115200 # serial monitor
+```
+
+If the USB port disappears, hold BOOT, tap RESET, then release BOOT. Host-side gesture tests:
+
+```bash
+c++ -std=c++11 tests/motion.cpp -o /tmp/mochi-test && /tmp/mochi-test
+```
+
+## Wi-Fi and secrets
+
+Copy `src/secrets.example.h` to `src/secrets.h` and fill in a **2.4 GHz** network:
+
+```c
+#define WIFI_NAME "your-ssid"
+#define WIFI_PASS "your-password"
+```
+
+Git ignores `src/secrets.h`. Never commit it, and never share a firmware image built with it. If `WIFI_NAME` is empty, the robot boots in serial demo mode.
+
+## Startup self-test (serial monitor, 115200)
+
+On every boot the firmware prints:
+
+1. The chip, flash, PSRAM and heap sizes.
+2. An I2C scan, then `SH1106 0x3C=OK PCA9685 0x40=OK`.
+3. `SPEAKER test tone played` after a short two-note chime.
+4. `MIC test 1000 ms: dc=… rms=… peak=…`. The RMS rises when you speak; `SILENT` means you should check the SD wire and L/R.
+5. A Wi-Fi scan saying whether the configured SSID is visible, then the XiaoZhi connection status.
+
+Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `arm`, `disarm`, any gesture name, `look left|right|up|down|center`, `talk` / `send` (push-to-talk without the touch sensor), `reboot`, `forget` (new XiaoZhi identity).
+
+## Servo safety
+
+- Servo outputs are **off by default**: the PCA9685 sends no pulses and the servos stay limp.
+- Before enabling them, remove the servo horns or check that the head can move freely about ±20° pan and ±13° tilt. Then send `arm`. The setting is saved in NVS, and `disarm` switches the outputs off again.
+- On arming, both servos go to neutral (about 1.5 ms). All motion is eased and rate-limited (at most 5 ticks per 20 ms) and clamped to ±45 ticks pan and ±30 ticks tilt. There are no full-range sweeps.
+- If a servo moves the wrong way, set `PAN_SIGN` or `TILT_SIGN` to `-1` in `platformio.ini` build flags.
+- Cut the power immediately if you hear buzzing or the head binds.
+
+## XiaoZhi cloud
+
+1. Boot with Wi-Fi configured. The firmware syncs time over NTP, then POSTs device info to `https://api.tenclass.net/xiaozhi/ota/`.
+2. If the device is not yet bound, a 6-digit **activation code** appears on the OLED and on serial (`ACTIVATION CODE: …`). Add the device with that code in your account at https://xiaozhi.me. The firmware polls `…/ota/activate` (v1) until binding completes.
+3. The firmware then opens the WebSocket (protocol v1, `Authorization: Bearer <token>`, `Device-Id`, `Client-Id`). It sends `hello` with 16 kHz mono Opus at 60 ms frames and accepts 16 or 24 kHz downlink.
+4. Hold the touch sensor while speaking (15 s limit) and release it for the reply. Touching while MOCHI speaks interrupts it.
+5. Reconnection: Wi-Fi auto-reconnects, and the WebSocket retries every 4 s with heartbeat pings. A missing server hello times out after 10 s. After 4 failed attempts the OTA configuration is fetched again, with backoff from 10 s up to 5 minutes.
+
+This firmware uses only the WebSocket transport. If the OTA response has no `websocket` section, the display shows `NEED WSS V1`. That means the account or service only offered MQTT/UDP; check the device's settings on xiaozhi.me.
+
+## Emotional reactions
+
+The AI decides the reactions; there is no keyword matching. There are two inputs:
+
+- **`llm` emotion events** that the XiaoZhi server sends with each reply (for example `happy`, `sad`, `laughing`, `crying`, `loving`, `shocked`, `thinking`, `confused`, `sleepy`). They are mapped to gestures in `src/motion.h`.
+- **MCP tool calls.** The device advertises these tools to the cloud LLM:
+  - `self.robot.react(gesture)`, where gesture is one of: neutral, happy, excited, sad, angry, surprised, curious, confused, thinking, listening, speaking, sleepy, love, nod, shake.
+  - `self.robot.look(direction)`, where direction is left, right, up, down or center. The movement is bounded and returns to center after 4 s.
+
+If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the sensor, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
+
+Suggested agent role text for xiaozhi.me:
+
+> You are Mochi, a small desktop robot companion with a moving head and expressive eyes. Reply briefly and warmly. Before or while replying, call self.robot.react once with the gesture that fits the emotional meaning of the conversation: celebrate good news with excited or happy, comfort bad news with sad, nod when you agree and shake when you disagree, use thinking, curious or confused when appropriate. When asked to look somewhere, call self.robot.look.
+
+Things to try: "I passed my exam!" (excited/happy plus a congratulation), "I had a very bad day" (sad: the head lowers slowly), "Do you agree with me?" (nod or shake), "Look left."
+
+## Files
+
+| File | Purpose |
 |---|---|
-|SH1106 128x64 0x3C and PCA9685 0x40|SDA 5, SCL 6, logic VCC 3V3, GND common|
-|PCA9685|OE low, V+ external regulated 5 V. CH0 pan, CH1 tilt. Brown GND, red V+, orange signal for typical MG90S (verify markings).|
-|INMP441|VDD 3V3, GND and L/R to ground, SCK 8, WS 9, SD 11|
-|TTP223|3V3, GND, OUT 10, momentary active high|
-|MAX98357A|VIN external 5 V, GND, BCLK 12, LRC 13, DIN 14. Use default enabled breakout setting. Connect 4 Ω speaker between + and − only.|
-|ESP32-S3 Zero|USB-C power. Join external supply ground to ESP ground. Keep external +5 V separate from USB board supply.|
+| `src/pins.h` | Final GPIO map |
+| `src/motion.h` | Pure gesture keyframes, easing, limits, emotion mapping (host-tested) |
+| `src/face.h` | OLED eyes and PCA9685 servo task, I2C scan, servo arming |
+| `src/main.cpp` | Audio self-test, XiaoZhi OTA/activation/WebSocket/MCP, push-to-talk |
+| `src/roots.h` | Public CA certificates for TLS |
+| `tests/motion.cpp` | Host unit tests for gestures |
 
-Size the external supply for both servo stall currents plus amplifier load (5 V 4 A is a starting point). Route power directly to loads. Do not power servos from GPIO, USB board or 3V3. Use 3.3 V I2C pullups. Keep microphone away from motors and speaker.
+## Known limits
 
-## Scope
-Independent XiaoZhi protocol client, not the upstream ESP-IDF image. Uses HTTPS OTA configuration only (no firmware downloads), activation v1, TLS WebSocket v1, mono Opus, 16 kHz capture, 16/24 kHz playback, legacy MCP and llm.emotion. No MQTT/UDP, wake word or echo cancellation. NEED WSS V1 means the service did not provide a compatible endpoint. OTA ERROR indicates bootstrap failure. Check serial HTTP code, time and CA trust. roots.h contains selected public CA certificates from the system trust store. Cloud availability, account eligibility, gesture tool calls and live hardware operation require device testing.
+- No wake word, no echo cancellation, no MQTT/UDP transport, no firmware OTA download.
+- English is the tested language. Sinhala recognition depends on the cloud and has not been verified.
+- Audio goes to the XiaoZhi cloud service.

@@ -1,45 +1,182 @@
 #pragma once
+// Pure gesture logic: no Arduino dependencies, so tests/motion.cpp can run it
+// on the host. Poses are offsets from neutral in PCA9685 ticks at 50 Hz
+// (1 tick = 4.88 us, roughly 0.44 degree on a typical 180 degree servo).
+// Positive pan turns the head to the robot's left, positive tilt raises it.
+#include <stdint.h>
 #include <string.h>
-enum Mood { Calm, Joy, Sad, Wow, Curious, No, Yes };
-inline Mood mood(const char *s) {
-  if (!strcmp(s, "happy") || !strcmp(s, "laughing") || !strcmp(s, "funny") ||
-      !strcmp(s, "loving"))
-    return Joy;
-  if (!strcmp(s, "sad") || !strcmp(s, "crying") || !strcmp(s, "embarrassed"))
-    return Sad;
-  if (!strcmp(s, "surprised") || !strcmp(s, "shocked"))
-    return Wow;
-  if (!strcmp(s, "confused") || !strcmp(s, "thinking") || !strcmp(s, "curious"))
-    return Curious;
-  if (!strcmp(s, "shake") || !strcmp(s, "angry"))
-    return No;
-  if (!strcmp(s, "nod"))
-    return Yes;
-  return Calm;
+
+#define SERVO_CENTER 307 // ~1.5 ms pulse
+#define PAN_LIMIT 45     // +/- ~20 degrees, conservative
+#define TILT_LIMIT 30    // +/- ~13 degrees, conservative
+#define LOOK_PAN 40
+#define LOOK_TILT 22
+
+enum Gesture {
+  G_NEUTRAL,
+  G_HAPPY,
+  G_EXCITED,
+  G_SAD,
+  G_ANGRY,
+  G_SURPRISED,
+  G_CURIOUS,
+  G_CONFUSED,
+  G_THINKING,
+  G_LISTENING,
+  G_SPEAKING,
+  G_SLEEPY,
+  G_LOVE,
+  G_NOD,
+  G_SHAKE,
+  G_COUNT
+};
+
+static const char *const GESTURE_NAMES[G_COUNT] = {
+    "neutral",   "happy",    "excited",  "sad",      "angry",
+    "surprised", "curious",  "confused", "thinking", "listening",
+    "speaking",  "sleepy",   "love",     "nod",      "shake"};
+
+struct Key {
+  uint16_t t;
+  int8_t pan, tilt;
+};
+struct Pose {
+  int pan, tilt;
+};
+
+struct GestureDef {
+  const Key *keys;
+  uint8_t count;
+  bool loop;       // repeats while it is the active base state
+  uint16_t holdMs; // how long the final pose and eyes stay afterwards
+};
+
+static const Key kNeutral[] = {{0, 0, 0}};
+static const Key kHappy[] = {{0, 0, 0}, {220, 0, 10}, {440, 0, -2}, {660, 0, 10}, {900, 0, 4}};
+static const Key kExcited[] = {{0, 0, 0},    {150, 8, 14}, {300, -8, 2},  {450, 8, 14},
+                               {600, -8, 2}, {780, 0, 12}, {1050, 0, 5}};
+static const Key kSad[] = {{0, 0, 0}, {600, -2, -8}, {1600, -6, -22}};
+static const Key kAngry[] = {{0, 0, -6},     {140, 12, -10}, {280, -12, -10},
+                             {420, 10, -10}, {560, -8, -10}, {760, 0, -8}};
+static const Key kSurprised[] = {{0, 0, 0}, {160, 0, 18}, {800, 0, 16}, {1200, 0, 6}};
+static const Key kCurious[] = {{0, 0, 0}, {550, 18, 8}, {1100, 16, 10}};
+static const Key kConfused[] = {{0, 0, 0},     {400, -15, 4}, {850, -15, 4},
+                                {1250, 15, 4}, {1700, 15, 4}, {2100, 0, 2}};
+static const Key kThinking[] = {{0, -12, 12}, {1400, -8, 15}, {2800, -12, 12}};
+static const Key kListening[] = {{0, 0, 6}, {1600, 4, 8}, {3200, -4, 8}, {4800, 0, 6}};
+static const Key kSpeaking[] = {{0, 0, 2}, {420, 2, 6}, {840, -2, 2}, {1260, 1, 6}, {1700, 0, 2}};
+static const Key kSleepy[] = {{0, 0, 0}, {1500, 0, -18}, {1900, 0, -9}, {3300, 0, -24}};
+static const Key kLove[] = {{0, 0, 4}, {500, 10, 8}, {1000, -10, 8}, {1500, 10, 8}, {2000, 0, 6}};
+static const Key kNod[] = {{0, 0, 0},     {220, 0, -16}, {440, 0, 8},
+                           {660, 0, -14}, {880, 0, 4},   {1100, 0, 0}};
+static const Key kShake[] = {{0, 0, 0},     {220, 22, 0},  {470, -22, 0},
+                             {720, 18, 0},  {970, -14, 0}, {1200, 0, 0}};
+
+#define DEF(k, l, h) {k, uint8_t(sizeof(k) / sizeof(Key)), l, h}
+static const GestureDef GESTURES[G_COUNT] = {
+    DEF(kNeutral, false, 0),    DEF(kHappy, false, 3500),    DEF(kExcited, false, 3500),
+    DEF(kSad, false, 6000),     DEF(kAngry, false, 3500),    DEF(kSurprised, false, 2500),
+    DEF(kCurious, false, 3500), DEF(kConfused, false, 3000), DEF(kThinking, true, 0),
+    DEF(kListening, true, 0),   DEF(kSpeaking, true, 0),     DEF(kSleepy, false, 60000),
+    DEF(kLove, false, 4000),    DEF(kNod, false, 1200),      DEF(kShake, false, 1200)};
+#undef DEF
+
+inline uint16_t gestureLength(Gesture g) {
+  const GestureDef &d = GESTURES[g];
+  return d.keys[d.count - 1].t;
 }
-// Absolute 50 Hz ticks. Center 307 (~1.5 ms). Never accept remote raw angles.
-inline int target(Mood m, unsigned ms, bool tilt) {
-  if (ms >= 1450)
-    return 307;
-  if (!tilt)
-    return 307 + (m == No        ? (ms < 280   ? 25
-                                    : ms < 620 ? -25
-                                    : ms < 900 ? 18
-                                               : 0)
-                  : m == Curious ? 19
-                                 : 0);
-  switch (m) {
-  case Joy:
-    return 307 + ((ms / 240) % 2 ? 14 : -14);
-  case Yes:
-    return 307 + (ms < 420 ? 18 : ms < 760 ? -10 : 0);
-  case Sad:
-    return 325;
-  case Wow:
-    return 287;
-  case Curious:
-    return 296;
+
+inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+inline Pose clampPose(Pose p) {
+  return {clampi(p.pan, -PAN_LIMIT, PAN_LIMIT), clampi(p.tilt, -TILT_LIMIT, TILT_LIMIT)};
+}
+
+inline int lerpRound(int a, int b, float u) {
+  float v = a + (b - a) * u;
+  return int(v >= 0 ? v + 0.5f : v - 0.5f);
+}
+
+// Smoothstep interpolation between keyframes (eases in and out).
+inline Pose gesturePose(Gesture g, uint32_t ms) {
+  if (int(g) < 0 || g >= G_COUNT)
+    g = G_NEUTRAL;
+  const GestureDef &d = GESTURES[g];
+  uint32_t len = d.keys[d.count - 1].t;
+  if (d.loop && len)
+    ms %= len;
+  if (d.count == 1 || ms >= len)
+    return clampPose({d.keys[d.count - 1].pan, d.keys[d.count - 1].tilt});
+  uint8_t i = 1;
+  while (i < d.count - 1 && d.keys[i].t <= ms)
+    i++;
+  const Key &a = d.keys[i - 1], &b = d.keys[i];
+  float u = float(ms - a.t) / float(b.t - a.t);
+  u = u * u * (3 - 2 * u);
+  return clampPose({lerpRound(a.pan, b.pan, u), lerpRound(a.tilt, b.tilt, u)});
+}
+
+// Rate limiter: move at most maxStep ticks toward target per update.
+inline int approach(int cur, int target, int maxStep) {
+  return cur + clampi(target - cur, -maxStep, maxStep);
+}
+
+// Map a gesture name, or an official XiaoZhi llm emotion, to a gesture.
+// Returns false (and G_NEUTRAL) for unknown strings.
+inline bool gestureFromName(const char *s, Gesture &out) {
+  out = G_NEUTRAL;
+  if (!s)
+    return false;
+  for (int i = 0; i < G_COUNT; i++)
+    if (!strcmp(s, GESTURE_NAMES[i])) {
+      out = Gesture(i);
+      return true;
+    }
+  static const struct {
+    const char *name;
+    Gesture g;
+  } alias[] = {{"laughing", G_EXCITED},   {"funny", G_HAPPY},       {"silly", G_EXCITED},
+               {"winking", G_HAPPY},      {"confident", G_HAPPY},   {"delicious", G_HAPPY},
+               {"cool", G_HAPPY},         {"relaxed", G_NEUTRAL},   {"crying", G_SAD},
+               {"embarrassed", G_SAD},    {"concerned", G_SAD},     {"loving", G_LOVE},
+               {"kissy", G_LOVE},         {"shocked", G_SURPRISED}, {"agree", G_NOD},
+               {"agreement", G_NOD},      {"yes", G_NOD},           {"disagree", G_SHAKE},
+               {"disagreement", G_SHAKE}, {"no", G_SHAKE}};
+  for (auto &a : alias)
+    if (!strcmp(s, a.name)) {
+      out = a.g;
+      return true;
+    }
+  return false;
+}
+
+enum LookDir { LOOK_CENTER, LOOK_LEFT, LOOK_RIGHT, LOOK_UP, LOOK_DOWN, LOOK_BAD };
+inline LookDir lookFromName(const char *s) {
+  if (!s)
+    return LOOK_BAD;
+  if (!strcmp(s, "center") || !strcmp(s, "centre") || !strcmp(s, "forward"))
+    return LOOK_CENTER;
+  if (!strcmp(s, "left"))
+    return LOOK_LEFT;
+  if (!strcmp(s, "right"))
+    return LOOK_RIGHT;
+  if (!strcmp(s, "up"))
+    return LOOK_UP;
+  if (!strcmp(s, "down"))
+    return LOOK_DOWN;
+  return LOOK_BAD;
+}
+inline Pose lookPose(LookDir d) {
+  switch (d) {
+  case LOOK_LEFT:
+    return {LOOK_PAN, 0};
+  case LOOK_RIGHT:
+    return {-LOOK_PAN, 0};
+  case LOOK_UP:
+    return {0, LOOK_TILT};
+  case LOOK_DOWN:
+    return {0, -LOOK_TILT};
   default:
-    return 307;
+    return {0, 0};
   }
 }

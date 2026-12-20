@@ -1,16 +1,56 @@
+// Host test: c++ -std=c++11 tests/motion.cpp -o /tmp/mochi-test && /tmp/mochi-test
 #include "../src/motion.h"
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
+
 int main() {
-  assert(mood("happy") == Joy && mood("sad") == Sad && mood("shake") == No);
-  assert(mood("garbage") == Calm);
-  assert(target(Yes, 0, true) > 307 && target(Yes, 450, true) < 307);
-  assert(target(No, 0, false) > 307 && target(No, 400, false) < 307);
-  for (int i = 0; i <= 6; i++)
-    for (int axis = 0; axis < 2; axis++)
-      for (int t = 0; t < 4000; t++) {
-        int n = target(Mood(i), t, axis);
-        assert(n >= 282 && n <= 332);
-        if (t >= 1450)
-          assert(n == 307);
+  Gesture g;
+  // Every gesture name round-trips.
+  for (int i = 0; i < G_COUNT; i++) {
+    assert(gestureFromName(GESTURE_NAMES[i], g) && g == i);
+  }
+  // Official XiaoZhi emotions map to sensible gestures.
+  assert(gestureFromName("laughing", g) && g == G_EXCITED);
+  assert(gestureFromName("crying", g) && g == G_SAD);
+  assert(gestureFromName("loving", g) && g == G_LOVE);
+  assert(gestureFromName("shocked", g) && g == G_SURPRISED);
+  assert(!gestureFromName("garbage", g) && g == G_NEUTRAL);
+  assert(!gestureFromName(nullptr, g));
+
+  // Nod moves tilt only, shake moves pan only, both return to center.
+  assert(gesturePose(G_NOD, 220).tilt < 0 && gesturePose(G_NOD, 220).pan == 0);
+  assert(gesturePose(G_SHAKE, 220).pan > 0 && gesturePose(G_SHAKE, 470).pan < 0);
+  assert(gesturePose(G_SHAKE, 470).tilt == 0);
+  assert(gesturePose(G_NOD, 5000).tilt == 0 && gesturePose(G_SHAKE, 5000).pan == 0);
+  // Sad lowers the head and holds it.
+  assert(gesturePose(G_SAD, 10000).tilt < -15);
+  // Looping gestures repeat.
+  assert(gesturePose(G_LISTENING, 100).tilt == gesturePose(G_LISTENING, 4900).tilt);
+
+  // Every pose stays inside the conservative limits and moves smoothly
+  // (no jump bigger than 6 ticks between 20 ms frames).
+  for (int i = 0; i < G_COUNT; i++) {
+    Pose prev = gesturePose(Gesture(i), 0);
+    for (uint32_t t = 0; t < 12000; t += 20) {
+      Pose p = gesturePose(Gesture(i), t);
+      assert(p.pan >= -PAN_LIMIT && p.pan <= PAN_LIMIT);
+      assert(p.tilt >= -TILT_LIMIT && p.tilt <= TILT_LIMIT);
+      if (t) {
+        if (abs(p.pan - prev.pan) > 6 || abs(p.tilt - prev.tilt) > 6) {
+          printf("%s jumps at %u ms\n", GESTURE_NAMES[i], t);
+          return 1;
+        }
       }
+      prev = p;
+    }
+  }
+  // Look directions are bounded and distinct.
+  assert(lookPose(LOOK_LEFT).pan == LOOK_PAN && lookPose(LOOK_RIGHT).pan == -LOOK_PAN);
+  assert(LOOK_PAN <= PAN_LIMIT && LOOK_TILT <= TILT_LIMIT);
+  assert(lookFromName("left") == LOOK_LEFT && lookFromName("sideways") == LOOK_BAD);
+  // Rate limiter.
+  assert(approach(0, 10, 3) == 3 && approach(0, -10, 3) == -3 && approach(5, 6, 3) == 6);
+  puts("motion tests passed");
+  return 0;
 }
