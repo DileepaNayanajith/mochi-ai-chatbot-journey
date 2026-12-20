@@ -615,8 +615,10 @@ void serialCommand(String v) {
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
-  } else if (v == "send")
+  } else if (v == "send" && recording) {
     serialTalk = false;
+    listen(false);
+  }
   else if (v == "reboot")
     ESP.restart();
   else if (v == "forget") { // new XiaoZhi identity (needs re-binding)
@@ -760,27 +762,51 @@ void loop() {
     delay(2);
     return;
   }
-  // One press = one turn: a new turn needs a release and a fresh press edge,
-  // and at least 300 ms since the previous turn ended.
+  // Button turn logic (one press edge = one action, 300 ms guard):
+  //  - press and HOLD (>= 600 ms): talk while held, release to send
+  //  - short TAP (< 600 ms): keeps listening; tap again to send
+  //  - 15 s limit; pressing while MOCHI speaks interrupts it
   static uint32_t turnEndedAt = 0;
+  static bool tapMode = false;
   if (!held)
     armed = true;
-  bool start = button.pressedEdge && armed && millis() - turnEndedAt > 300;
+  bool press = button.pressedEdge && armed && millis() - turnEndedAt > 300;
   if (speaking) {
-    if (start) { // barge-in
+    if (press) { // barge-in
       abortSpeaking();
+      tapMode = false;
       listen(true);
     }
     delay(2);
     return;
   }
-  if (!recording && start)
+  if (!recording && press) {
+    tapMode = false;
     listen(true);
-  bool talking = held || serialTalk;
-  if (recording && (!talking || millis() - talkStart > MAX_TALK_MS) && millis() - talkStart > 150) {
-    if (talking)
-      Serial.println("15 s limit reached; release the button for the next turn");
-    serialTalk = false;
+    press = false;
+  }
+  if (recording && button.releasedEdge && !tapMode && !serialTalk) {
+    uint32_t heldMs = millis() - talkStart;
+    if (heldMs < 600) {
+      tapMode = true;
+      Serial.printf("Short tap (%u ms): still listening, tap again to send\n", (unsigned)heldMs);
+    }
+  }
+  bool endTurn = false;
+  if (recording) {
+    if (millis() - talkStart > MAX_TALK_MS) {
+      Serial.println("15 s limit reached; sending");
+      endTurn = true;
+    } else if (tapMode)
+      endTurn = press;
+    else if (serialTalk)
+      endTurn = false;
+    else
+      endTurn = button.releasedEdge;
+  }
+  if (endTurn) {
+    Serial.printf("Turn sent after %u ms\n", (unsigned)(millis() - talkStart));
+    serialTalk = tapMode = false;
     listen(false);
     turnEndedAt = millis();
   }
