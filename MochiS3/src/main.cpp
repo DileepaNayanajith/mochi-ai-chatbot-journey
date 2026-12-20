@@ -509,6 +509,28 @@ void activateStep() {
   netRetryAt = millis() + (code == 202 ? 3000 : 10000);
 }
 
+// ---------------------------------------------------------------- button
+// Non-blocking debounce: the level must stay stable for BUTTON_DEBOUNCE_MS
+// before it is accepted. Active LOW (pressed = 0 with INPUT_PULLUP).
+struct Button {
+  bool stable = false, lastRaw = false;
+  uint32_t changedAt = 0;
+  bool pressedEdge = false, releasedEdge = false;
+  void update() {
+    pressedEdge = releasedEdge = false;
+    bool raw = digitalRead(PIN_BUTTON) == LOW;
+    uint32_t now = millis();
+    if (raw != lastRaw) {
+      lastRaw = raw;
+      changedAt = now;
+    } else if (raw != stable && now - changedAt >= BUTTON_DEBOUNCE_MS) {
+      stable = raw;
+      (stable ? pressedEdge : releasedEdge) = true;
+    }
+  }
+};
+Button button;
+
 // ---------------------------------------------------------------- talk
 void listen(bool start) {
   JsonDocument d;
@@ -619,7 +641,7 @@ void setup() {
   Serial.printf("\n=== MOCHI S3 %s ===\n", FW_VERSION);
   Serial.printf("Reset reason: %d\n", int(esp_reset_reason()));
   printStatus();
-  pinMode(PIN_TOUCH, INPUT_PULLDOWN);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
   initFace();
   setStatus("HARDWARE TEST");
   audioOk = audioBus(true) && audioBus(false);
@@ -679,15 +701,15 @@ void loop() {
   if (Serial.available())
     serialCommand(Serial.readStringUntil('\n'));
 
-  // Touch edges are logged for hardware verification.
-  static bool lastTouch = false;
-  bool held = digitalRead(PIN_TOUCH);
-  if (held != lastTouch) {
-    lastTouch = held;
-    Serial.printf("TOUCH %d\n", held);
-    if (held)
-      faceWake();
+  // Debounced button edges are logged for hardware verification.
+  button.update();
+  bool held = button.stable;
+  if (button.pressedEdge) {
+    Serial.println("BUTTON pressed");
+    faceWake();
   }
+  if (button.releasedEdge)
+    Serial.println("BUTTON released");
 
   if (net == NET_OFF || !enc) {
     delay(10);
@@ -738,22 +760,29 @@ void loop() {
     delay(2);
     return;
   }
+  // One press = one turn: a new turn needs a release and a fresh press edge,
+  // and at least 300 ms since the previous turn ended.
+  static uint32_t turnEndedAt = 0;
   if (!held)
     armed = true;
+  bool start = button.pressedEdge && armed && millis() - turnEndedAt > 300;
   if (speaking) {
-    if (held && armed) { // barge-in
+    if (start) { // barge-in
       abortSpeaking();
       listen(true);
     }
     delay(2);
     return;
   }
-  if (!recording && held && armed)
+  if (!recording && start)
     listen(true);
   bool talking = held || serialTalk;
   if (recording && (!talking || millis() - talkStart > MAX_TALK_MS) && millis() - talkStart > 150) {
+    if (talking)
+      Serial.println("15 s limit reached; release the button for the next turn");
     serialTalk = false;
     listen(false);
+    turnEndedAt = millis();
   }
   if (recording) {
     size_t n = 0;

@@ -23,5 +23,6 @@
 #define PIN_SPK_LRC 13
 #define PIN_SPK_DIN 4
 
-// TTP223 touch sensor, active HIGH.
-#define PIN_TOUCH 10
+// Momentary push button to GND, internal pull-up, active LOW (hold to talk).
+#define PIN_BUTTON 10
+#define BUTTON_DEBOUNCE_MS 40

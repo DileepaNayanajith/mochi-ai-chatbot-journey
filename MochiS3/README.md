@@ -2,7 +2,7 @@
 
 A standalone PlatformIO (Arduino) project for the MOCHI desktop robot. It runs on an ESP32-S3 Zero with 4 MB flash and 2 MB QSPI PSRAM. Open this folder in VS Code, not the parent repository.
 
-MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on the touch sensor. It shows its emotions with OLED eyes and a pan/tilt head.
+MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on a momentary button. It shows its emotions with OLED eyes and a pan/tilt head.
 
 ## Final wiring
 
@@ -19,7 +19,7 @@ MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on th
 | MAX98357A amplifier | BCLK | 12 | VIN external 5 V |
 | | LRC | 13 | |
 | | DIN | **4** | Moved from GPIO14 to GPIO4 |
-| TTP223 touch | OUT | 10 | Active HIGH (hold to talk) |
+| Momentary push button | One leg | 10 | Other leg to GND. Internal pull-up, active LOW, 40 ms debounce (hold to talk) |
 
 All pins are defined in one place, `src/pins.h`.
 
@@ -68,7 +68,7 @@ On every boot the firmware prints:
 4. `MIC test 1000 ms: dc=… rms=… peak=…`. The RMS rises when you speak; `SILENT` means you should check the SD wire and L/R.
 5. A Wi-Fi scan saying whether the configured SSID is visible, then the XiaoZhi connection status.
 
-Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `arm`, `disarm`, any gesture name, `look left|right|up|down|center`, `talk` / `send` (push-to-talk without the touch sensor), `reboot`, `forget` (new XiaoZhi identity).
+Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `arm`, `disarm`, any gesture name, `look left|right|up|down|center`, `talk` / `send` (push-to-talk without the button), `reboot`, `forget` (new XiaoZhi identity).
 
 ## Servo safety
 
@@ -83,7 +83,7 @@ Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`,
 1. Boot with Wi-Fi configured. The firmware syncs time over NTP, then POSTs device info to `https://api.tenclass.net/xiaozhi/ota/`.
 2. If the device is not yet bound, a 6-digit **activation code** appears on the OLED and on serial (`ACTIVATION CODE: …`). Add the device with that code in your account at https://xiaozhi.me. The firmware polls `…/ota/activate` (v1) until binding completes.
 3. The firmware then opens the WebSocket (protocol v1, `Authorization: Bearer <token>`, `Device-Id`, `Client-Id`). It sends `hello` with 16 kHz mono Opus at 60 ms frames and accepts 16 or 24 kHz downlink.
-4. Hold the touch sensor while speaking (15 s limit) and release it for the reply. Touching while MOCHI speaks interrupts it.
+4. Press and hold the button while speaking (15 s limit): the eyes switch to listening. Release it to send; the eyes switch to thinking until the reply. Each press is one turn, so after the 15 s limit you must release and press again. Pressing while MOCHI speaks interrupts it. Serial shows `BUTTON pressed` / `BUTTON released`.
 5. Reconnection: Wi-Fi auto-reconnects, and the WebSocket retries every 4 s with heartbeat pings. A missing server hello times out after 10 s. After 4 failed attempts the OTA configuration is fetched again, with backoff from 10 s up to 5 minutes.
 
 This firmware uses only the WebSocket transport. If the OTA response has no `websocket` section, the display shows `NEED WSS V1`. That means the account or service only offered MQTT/UDP; check the device's settings on xiaozhi.me.
@@ -97,7 +97,7 @@ The AI decides the reactions; there is no keyword matching. There are two inputs
   - `self.robot.react(gesture)`, where gesture is one of: neutral, happy, excited, sad, angry, surprised, curious, confused, thinking, listening, speaking, sleepy, love, nod, shake.
   - `self.robot.look(direction)`, where direction is left, right, up, down or center. The movement is bounded and returns to center after 4 s.
 
-If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the sensor, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
+If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the button, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
 
 Suggested agent role text for xiaozhi.me:
 
