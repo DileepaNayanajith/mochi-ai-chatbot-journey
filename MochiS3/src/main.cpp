@@ -294,7 +294,7 @@ void mcp(JsonVariant p) {
       dirs[i] = LOOK_NAMES[i];
     addTool(tools, "self.robot.look",
             "Turn Mochi's head in a direction when the user asks it to look somewhere. "
-            "Movement is bounded and returns to center after a few seconds.",
+            "Movement is bounded. The head keeps looking there until another look (use center to return) or gesture, or 60 seconds.",
             "direction", dirs, LOOK_COUNT);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;

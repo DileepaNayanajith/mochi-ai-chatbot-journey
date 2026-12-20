@@ -17,7 +17,7 @@
 #define TILT_SIGN -1 // MOCHI's tilt servo is mounted reversed
 #endif
 #define MAX_STEP_PER_20MS 7 // speed limit, ~150 deg/s
-#define LOOK_HOLD_MS 4000
+#define LOOK_HOLD_MS 60000 // a look stays until a new command, or 60 s
 #define AFTER_SPEECH_HOLD_MS 1500 // reaction lingers this long after TTS ends
 #define SLEEP_AFTER_MS 300000UL
 
@@ -509,7 +509,7 @@ void faceBase(Base b) {
     if (fs.base == B_SPEAKING) // let the reaction linger a moment after speech
       fs.holdUntil = millis() + AFTER_SPEECH_HOLD_MS;
     if (b == B_LISTENING) { // a new turn clears the previous reaction
-      fs.gestureActive = fs.eyesActive = fs.lookActive = false;
+      fs.gestureActive = fs.eyesActive = false; // keep a requested look
       fs.holdUntil = 0;
     }
     fs.base = b;

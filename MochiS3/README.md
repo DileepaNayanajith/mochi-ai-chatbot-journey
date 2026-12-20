@@ -95,7 +95,7 @@ The AI decides the reactions; there is no keyword matching. There are two inputs
 - **`llm` emotion events** that the XiaoZhi server sends with each reply (for example `happy`, `sad`, `laughing`, `crying`, `loving`, `shocked`, `thinking`, `confused`, `sleepy`). They are mapped to gestures in `src/motion.h`.
 - **MCP tool calls.** The device advertises these tools to the cloud LLM:
   - `self.robot.react(gesture)`, where gesture is one of: neutral, happy, excited, sad, angry, surprised, curious, confused, thinking, listening, speaking, sleepy, love, nod, shake.
-  - `self.robot.look(direction)`, where direction is left, right, up, down, center, up_left, up_right, down_left or down_right. The movement is bounded and returns to center after 4 s.
+  - `self.robot.look(direction)`, where direction is left, right, up, down, center, up_left, up_right, down_left or down_right. The movement is bounded. The head keeps looking that way until another look command (say "look center" / "look straight"), a new gesture, or 60 s.
 
 Each reaction (pose, eyes and any look direction) is held while MOCHI speaks, with a gentle talking bob, and lingers 1.5 s after speech ends; a new button press clears it. If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the button, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
 
