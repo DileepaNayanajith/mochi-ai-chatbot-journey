@@ -16,7 +16,7 @@
 #ifndef TILT_SIGN
 #define TILT_SIGN 1
 #endif
-#define MAX_STEP_PER_20MS 5 // speed limit, ~110 deg/s
+#define MAX_STEP_PER_20MS 7 // speed limit, ~150 deg/s
 #define LOOK_HOLD_MS 4000
 #define SLEEP_AFTER_MS 300000UL
 
@@ -57,6 +57,10 @@ static const Key kServoTest[] = {{0, 0, 0},      {1500, 34, 0},  {2700, 34, 0},
                                  {11600, 0, -20}, {12400, 0, -20}, {13600, 0, 0}};
 static volatile uint32_t servoTestStart = 0;
 static volatile bool servoTestActive = false;
+// Channel finder: drives PCA9685 channels 0-3 one at a time (+/-40 ticks).
+static volatile uint32_t chTestStart = 0;
+static volatile bool chTestActive = false;
+#define CH_TEST_MS 5000
 
 bool i2cProbe(uint8_t a) {
   Wire.beginTransmission(a);
@@ -333,6 +337,30 @@ static void faceTask(void *) {
     int np = approach(servoPos[0], target.pan, step);
     int nt = approach(servoPos[1], target.tilt, step);
     bool armed = servoArmed && hasPwm;
+    if (armed && chTestActive) {
+      static int lastCh = -1;
+      uint32_t t = now - chTestStart;
+      int ch = t / CH_TEST_MS;
+      if (ch > 3) {
+        chTestActive = false;
+        lastCh = -1;
+        for (int c = 0; c < 4; c++)
+          pcaWrite(c, SERVO_CENTER);
+        Serial.println("CHANNEL TEST done (channels 0-3 at neutral)");
+      } else {
+        if (ch != lastCh) {
+          lastCh = ch;
+          for (int c = 0; c < 4; c++)
+            pcaWrite(c, SERVO_CENTER);
+          Serial.printf("CHANNEL TEST: moving PCA9685 channel %d now\n", ch);
+        }
+        uint32_t u = t % CH_TEST_MS;
+        int off = u < 500 || u > 4500 ? 0 : int(40 * sinf((u - 500) * 2 * PI / 2000));
+        pcaWrite(ch, SERVO_CENTER + off);
+      }
+      vTaskDelay(pdMS_TO_TICKS(20));
+      continue;
+    }
     if (armed && !wasArmed) {
       pcaInit();
       servoPos[0] = servoPos[1] = 0; // start from neutral
@@ -400,9 +428,19 @@ void servoArm(bool on) {
   p.end();
   servoArmed = on;
   if (!on)
-    servoTestActive = false;
+    servoTestActive = chTestActive = false;
   if (!hasPwm)
     Serial.println("PCA9685 not detected: nothing to arm");
+}
+
+void channelTest() {
+  if (!servoArmed || !hasPwm) {
+    Serial.println("CHANNEL TEST: arm the servos first (send 'arm')");
+    return;
+  }
+  chTestStart = millis();
+  chTestActive = true;
+  Serial.println("CHANNEL TEST start: channels 0,1,2,3 for 5 s each");
 }
 
 void servoTest() {

@@ -29,7 +29,7 @@ int main() {
   assert(gesturePose(G_LISTENING, 100).tilt == gesturePose(G_LISTENING, 4900).tilt);
 
   // Every pose stays inside the conservative limits and moves smoothly
-  // (no jump bigger than 6 ticks between 20 ms frames).
+  // (no jump bigger than 9 ticks between 20 ms frames).
   for (int i = 0; i < G_COUNT; i++) {
     Pose prev = gesturePose(Gesture(i), 0);
     for (uint32_t t = 0; t < 12000; t += 20) {
@@ -37,7 +37,7 @@ int main() {
       assert(p.pan >= -PAN_LIMIT && p.pan <= PAN_LIMIT);
       assert(p.tilt >= -TILT_LIMIT && p.tilt <= TILT_LIMIT);
       if (t) {
-        if (abs(p.pan - prev.pan) > 6 || abs(p.tilt - prev.tilt) > 6) {
+        if (abs(p.pan - prev.pan) > 9 || abs(p.tilt - prev.tilt) > 9) {
           printf("%s jumps at %u ms\n", GESTURE_NAMES[i], t);
           return 1;
         }

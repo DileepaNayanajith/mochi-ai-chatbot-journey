@@ -7,10 +7,11 @@
 #include <string.h>
 
 #define SERVO_CENTER 307 // ~1.5 ms pulse
-#define PAN_LIMIT 45     // +/- ~20 degrees, conservative
-#define TILT_LIMIT 30    // +/- ~13 degrees, conservative
-#define LOOK_PAN 40
-#define LOOK_TILT 22
+#define PAN_LIMIT 60     // +/- ~26 degrees
+#define TILT_LIMIT 40    // +/- ~18 degrees
+#define LOOK_PAN 55
+#define LOOK_TILT 30
+#define GESTURE_SCALE 1.5f // keyframe amplitude multiplier
 
 enum Gesture {
   G_NEUTRAL,
@@ -56,8 +57,8 @@ static const Key kHappy[] = {{0, 0, 0}, {220, 0, 10}, {440, 0, -2}, {660, 0, 10}
 static const Key kExcited[] = {{0, 0, 0},    {150, 8, 14}, {300, -8, 2},  {450, 8, 14},
                                {600, -8, 2}, {780, 0, 12}, {1050, 0, 5}};
 static const Key kSad[] = {{0, 0, 0}, {600, -2, -8}, {1600, -6, -22}};
-static const Key kAngry[] = {{0, 0, -6},     {140, 12, -10}, {280, -12, -10},
-                             {420, 10, -10}, {560, -8, -10}, {760, 0, -8}};
+static const Key kAngry[] = {{0, 0, -6},     {180, 12, -10}, {360, -12, -10},
+                             {540, 10, -10}, {720, -8, -10}, {920, 0, -8}};
 static const Key kSurprised[] = {{0, 0, 0}, {160, 0, 18}, {800, 0, 16}, {1200, 0, 6}};
 static const Key kCurious[] = {{0, 0, 0}, {550, 18, 8}, {1100, 16, 10}};
 static const Key kConfused[] = {{0, 0, 0},     {400, -15, 4}, {850, -15, 4},
@@ -106,14 +107,16 @@ inline Pose gesturePose(Gesture g, uint32_t ms) {
   if (d.loop && len)
     ms %= len;
   if (d.count == 1 || ms >= len)
-    return clampPose({d.keys[d.count - 1].pan, d.keys[d.count - 1].tilt});
+    return clampPose({lerpRound(0, d.keys[d.count - 1].pan, GESTURE_SCALE),
+                      lerpRound(0, d.keys[d.count - 1].tilt, GESTURE_SCALE)});
   uint8_t i = 1;
   while (i < d.count - 1 && d.keys[i].t <= ms)
     i++;
   const Key &a = d.keys[i - 1], &b = d.keys[i];
   float u = float(ms - a.t) / float(b.t - a.t);
   u = u * u * (3 - 2 * u);
-  return clampPose({lerpRound(a.pan, b.pan, u), lerpRound(a.tilt, b.tilt, u)});
+  return clampPose({lerpRound(0, lerpRound(a.pan, b.pan, u), GESTURE_SCALE),
+                    lerpRound(0, lerpRound(a.tilt, b.tilt, u), GESTURE_SCALE)});
 }
 
 // Rate limiter: move at most maxStep ticks toward target per update.

@@ -10,8 +10,8 @@ MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on a 
 |---|---|---|---|
 | SH1106 1.3" OLED 128x64 | SDA / SCL | 5 / 6 | I2C address 0x3C, VCC 3V3 |
 | PCA9685 servo driver | SDA / SCL | 5 / 6 | I2C address 0x40, 50 Hz, VCC 3V3, OE to GND |
+| PCA9685 CH0 | Tilt servo | n/a | Head up/down |
 | PCA9685 CH1 | Pan servo | n/a | Head rotation (left/right) |
-| PCA9685 CH2 | Tilt servo | n/a | Head up/down |
 | INMP441 microphone | BCLK (SCK) | 8 | VDD 3V3 |
 | | WS | 9 | |
 | | SD | 11 | |
@@ -68,13 +68,13 @@ On every boot the firmware prints:
 4. `MIC test 1000 ms: dc=… rms=… peak=…`. The RMS rises when you speak; `SILENT` means you should check the SD wire and L/R.
 5. A Wi-Fi scan saying whether the configured SSID is visible, then the XiaoZhi connection status.
 
-Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `arm`, `disarm`, `servotest` (slow ~30° pan swing and small tilt, then neutral), any gesture name, `look left|right|up|down|center`, `talk` / `send` (push-to-talk without the button), `reboot`, `forget` (new XiaoZhi identity).
+Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `arm`, `disarm`, `servotest` (slow ~30° pan swing and small tilt, then neutral), `chtest` (moves PCA9685 channels 0-3 one at a time to find the wiring), any gesture name, `look left|right|up|down|center`, `talk` / `send` (push-to-talk without the button), `reboot`, `forget` (new XiaoZhi identity).
 
 ## Servo safety
 
 - Servo outputs are **off by default**: the PCA9685 sends no pulses and the servos stay limp.
-- Before enabling them, remove the servo horns or check that the head can move freely about ±20° pan and ±13° tilt. Then send `arm`. The setting is saved in NVS, and `disarm` switches the outputs off again.
-- On arming, both servos go to neutral (about 1.5 ms). All motion is eased and rate-limited (at most 5 ticks per 20 ms) and clamped to ±45 ticks pan and ±30 ticks tilt. There are no full-range sweeps.
+- Before enabling them, remove the servo horns or check that the head can move freely about ±26° pan and ±18° tilt. Then send `arm`. The setting is saved in NVS, and `disarm` switches the outputs off again.
+- On arming, both servos go to neutral (about 1.5 ms). All motion is eased and rate-limited (at most 7 ticks per 20 ms) and clamped to ±60 ticks pan and ±40 ticks tilt. There are no full-range sweeps.
 - If a servo moves the wrong way, set `PAN_SIGN` or `TILT_SIGN` to `-1` in `platformio.ini` build flags.
 - Cut the power immediately if you hear buzzing or the head binds.
 

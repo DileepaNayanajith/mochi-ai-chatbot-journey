@@ -586,7 +586,7 @@ void serialCommand(String v) {
     return;
   Gesture g;
   if (v == "help") {
-    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | "
+    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | chtest | "
                    "scan | mic | tone | talk | send | status | reboot | forget");
     Serial.print("Gestures:");
     for (auto n : GESTURE_NAMES)
@@ -606,6 +606,8 @@ void serialCommand(String v) {
     servoArm(false);
   else if (v == "servotest")
     servoTest();
+  else if (v == "chtest")
+    channelTest();
   else if (v == "scan")
     scanRequest = true;
   else if (v == "mic")
