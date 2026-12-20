@@ -488,7 +488,9 @@ void faceReact(Gesture g, Source src) {
   fs.eyesActive = g != G_NEUTRAL;
   // An llm emotion right after an MCP gesture (e.g. a nod) changes the eyes
   // only, so it does not cancel the deliberate head movement.
-  bool keepMotion = src == SRC_EMOTION && fs.gestureActive && now - fs.lastMcp < 3000;
+  // An emotion event never cancels a requested look direction either.
+  bool keepMotion = src == SRC_EMOTION &&
+                    (fs.lookActive || (fs.gestureActive && now - fs.lastMcp < 3000));
   if (!keepMotion) {
     fs.gesture = g;
     fs.gestureStart = now;
