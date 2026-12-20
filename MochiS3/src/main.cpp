@@ -289,11 +289,13 @@ void mcp(JsonVariant p) {
             "saying good night, nod when you agree or say yes, shake when you disagree or say "
             "no, neutral otherwise.",
             "gesture", gestures, G_COUNT);
-    static const char *dirs[] = {"left", "right", "up", "down", "center"};
+    const char *dirs[LOOK_COUNT];
+    for (int i = 0; i < LOOK_COUNT; i++)
+      dirs[i] = LOOK_NAMES[i];
     addTool(tools, "self.robot.look",
             "Turn Mochi's head in a direction when the user asks it to look somewhere. "
             "Movement is bounded and returns to center after a few seconds.",
-            "direction", dirs, 5);
+            "direction", dirs, LOOK_COUNT);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
     const char *v = p["params"]["arguments"]["gesture"] | "";
@@ -586,7 +588,7 @@ void serialCommand(String v) {
     return;
   Gesture g;
   if (v == "help") {
-    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | chtest | "
+    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | chtest | lookdemo | "
                    "scan | mic | tone | talk | send | status | reboot | forget");
     Serial.print("Gestures:");
     for (auto n : GESTURE_NAMES)
@@ -597,7 +599,7 @@ void serialCommand(String v) {
   else if (v.startsWith("look ")) {
     LookDir d = lookFromName(v.substring(5).c_str());
     if (d == LOOK_BAD)
-      Serial.println("look left|right|up|down|center");
+      Serial.println("look left|right|up|down|center|up_left|up_right|down_left|down_right");
     else
       faceLook(d);
   } else if (v == "arm")
@@ -608,6 +610,8 @@ void serialCommand(String v) {
     servoTest();
   else if (v == "chtest")
     channelTest();
+  else if (v == "lookdemo")
+    lookDemo();
   else if (v == "scan")
     scanRequest = true;
   else if (v == "mic")

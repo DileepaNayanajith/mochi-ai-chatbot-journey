@@ -55,6 +55,14 @@ static const Key kServoTest[] = {{0, 0, 0},      {1500, 34, 0},  {2700, 34, 0},
                                  {4700, -34, 0}, {5900, -34, 0}, {7400, 0, 0},
                                  {8000, 0, 0},   {9200, 0, 20},  {10000, 0, 20},
                                  {11600, 0, -20}, {12400, 0, -20}, {13600, 0, 0}};
+// Combined pan+tilt demo: smooth loop through all diagonals and back.
+static const Key kLookDemo[] = {{0, 0, 0},        {1200, 50, 0},    {2200, 50, 28},
+                                {3700, -50, 28},  {4700, -50, -28}, {6200, 50, -28},
+                                {7200, 50, 0},    {8400, 0, 0},     {9400, 35, 20},
+                                {10600, -35, -20}, {11800, -35, 20}, {13000, 35, -20},
+                                {14200, 0, 0}};
+static const Key *testKeys = kServoTest;
+static int testCount = sizeof(kServoTest) / sizeof(Key);
 static volatile uint32_t servoTestStart = 0;
 static volatile bool servoTestActive = false;
 // Channel finder: drives PCA9685 channels 0-3 one at a time (+/-40 ticks).
@@ -296,7 +304,8 @@ static void faceTask(void *) {
     static int testLeg = -1;
     if (servoTestActive) {
       uint32_t t = now - servoTestStart;
-      const int n = sizeof(kServoTest) / sizeof(Key);
+      const Key *kServoTest = testKeys;
+      const int n = testCount;
       if (t >= kServoTest[n - 1].t) {
         servoTestActive = false;
         testLeg = -1;
@@ -443,15 +452,19 @@ void channelTest() {
   Serial.println("CHANNEL TEST start: channels 0,1,2,3 for 5 s each");
 }
 
-void servoTest() {
+void runSequence(const Key *k, int n) {
   if (!servoArmed || !hasPwm) {
     Serial.println("SERVO TEST: arm the servos first (send 'arm')");
     return;
   }
+  testKeys = k;
+  testCount = n;
   servoTestStart = millis();
   servoTestActive = true;
   Serial.println("SERVO TEST start (~14 s). Send 'disarm' to stop.");
 }
+void servoTest() { runSequence(kServoTest, sizeof(kServoTest) / sizeof(Key)); }
+void lookDemo() { runSequence(kLookDemo, sizeof(kLookDemo) / sizeof(Key)); }
 
 void faceReact(Gesture g, Source src) {
   uint32_t now = millis();

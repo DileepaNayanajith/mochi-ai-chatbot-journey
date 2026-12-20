@@ -49,6 +49,8 @@ int main() {
   assert(lookPose(LOOK_LEFT).pan == LOOK_PAN && lookPose(LOOK_RIGHT).pan == -LOOK_PAN);
   assert(LOOK_PAN <= PAN_LIMIT && LOOK_TILT <= TILT_LIMIT);
   assert(lookFromName("left") == LOOK_LEFT && lookFromName("sideways") == LOOK_BAD);
+  assert(lookFromName("up left") == LOOK_UP_LEFT && lookFromName("down-right") == LOOK_DOWN_RIGHT);
+  assert(lookPose(LOOK_UP_LEFT).pan > 0 && lookPose(LOOK_UP_LEFT).tilt > 0);
   // Rate limiter.
   assert(approach(0, 10, 3) == 3 && approach(0, -10, 3) == -3 && approach(5, 6, 3) == 6);
   puts("motion tests passed");

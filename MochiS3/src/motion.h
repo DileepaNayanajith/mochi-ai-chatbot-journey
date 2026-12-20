@@ -153,33 +153,44 @@ inline bool gestureFromName(const char *s, Gesture &out) {
   return false;
 }
 
-enum LookDir { LOOK_CENTER, LOOK_LEFT, LOOK_RIGHT, LOOK_UP, LOOK_DOWN, LOOK_BAD };
+enum LookDir {
+  LOOK_CENTER,
+  LOOK_LEFT,
+  LOOK_RIGHT,
+  LOOK_UP,
+  LOOK_DOWN,
+  LOOK_UP_LEFT,
+  LOOK_UP_RIGHT,
+  LOOK_DOWN_LEFT,
+  LOOK_DOWN_RIGHT,
+  LOOK_COUNT,
+  LOOK_BAD = LOOK_COUNT
+};
+static const char *const LOOK_NAMES[LOOK_COUNT] = {
+    "center",  "left",      "right",      "up",        "down",
+    "up_left", "up_right",  "down_left",  "down_right"};
+static const int8_t LOOK_POSES[LOOK_COUNT][2] = {
+    {0, 0},          {LOOK_PAN, 0},          {-LOOK_PAN, 0},
+    {0, LOOK_TILT},  {0, -LOOK_TILT},        {LOOK_PAN, LOOK_TILT},
+    {-LOOK_PAN, LOOK_TILT}, {LOOK_PAN, -LOOK_TILT}, {-LOOK_PAN, -LOOK_TILT}};
+
 inline LookDir lookFromName(const char *s) {
   if (!s)
     return LOOK_BAD;
-  if (!strcmp(s, "center") || !strcmp(s, "centre") || !strcmp(s, "forward"))
+  char b[16];
+  int n = 0;
+  for (; s[n] && n < 15; n++) // accept "up left", "up-left", "upleft"
+    b[n] = (s[n] == ' ' || s[n] == '-') ? '_' : s[n];
+  b[n] = 0;
+  if (!strcmp(b, "centre") || !strcmp(b, "forward"))
     return LOOK_CENTER;
-  if (!strcmp(s, "left"))
-    return LOOK_LEFT;
-  if (!strcmp(s, "right"))
-    return LOOK_RIGHT;
-  if (!strcmp(s, "up"))
-    return LOOK_UP;
-  if (!strcmp(s, "down"))
-    return LOOK_DOWN;
+  for (int i = 0; i < LOOK_COUNT; i++)
+    if (!strcmp(b, LOOK_NAMES[i]))
+      return LookDir(i);
   return LOOK_BAD;
 }
 inline Pose lookPose(LookDir d) {
-  switch (d) {
-  case LOOK_LEFT:
-    return {LOOK_PAN, 0};
-  case LOOK_RIGHT:
-    return {-LOOK_PAN, 0};
-  case LOOK_UP:
-    return {0, LOOK_TILT};
-  case LOOK_DOWN:
-    return {0, -LOOK_TILT};
-  default:
-    return {0, 0};
-  }
+  if (d >= LOOK_COUNT)
+    d = LOOK_CENTER;
+  return {LOOK_POSES[d][0], LOOK_POSES[d][1]};
 }
