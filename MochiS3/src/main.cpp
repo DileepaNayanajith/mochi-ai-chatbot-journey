@@ -586,7 +586,7 @@ void serialCommand(String v) {
     return;
   Gesture g;
   if (v == "help") {
-    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | "
+    Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | "
                    "scan | mic | tone | talk | send | status | reboot | forget");
     Serial.print("Gestures:");
     for (auto n : GESTURE_NAMES)
@@ -604,6 +604,8 @@ void serialCommand(String v) {
     servoArm(true);
   else if (v == "disarm")
     servoArm(false);
+  else if (v == "servotest")
+    servoTest();
   else if (v == "scan")
     scanRequest = true;
   else if (v == "mic")
@@ -716,6 +718,17 @@ void loop() {
   if (net == NET_OFF || !enc) {
     delay(10);
     return;
+  }
+  if (WiFi.status() == WL_CONNECTED && time(nullptr) < 1700000000) {
+    // Wi-Fi is up but the clock (needed for TLS) is not: retry SNTP.
+    static uint32_t ntpKick = 0;
+    if (!ntpKick)
+      ntpKick = millis();
+    if (millis() - ntpKick > 15000) {
+      ntpKick = millis();
+      Serial.println("Clock not synced yet; retrying NTP");
+      configTime(0, 0, "time.google.com", "pool.ntp.org", "time.cloudflare.com");
+    }
   }
   if (WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) {
     if (net != NET_WIFI) {

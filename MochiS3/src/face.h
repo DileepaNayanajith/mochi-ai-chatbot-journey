@@ -49,6 +49,14 @@ static portMUX_TYPE faceMux = portMUX_INITIALIZER_UNLOCKED;
 static bool hasOled = false, hasPwm = false;
 static volatile bool servoArmed = false, armChanged = false, scanRequest = false;
 static int servoPos[2] = {0, 0}; // offsets from center, task-owned
+// Servo bring-up test: slow pan +/-34 ticks (~30 deg total swing), then a
+// small tilt +/-20 ticks, back to neutral. Each leg takes 1.2-1.5 s.
+static const Key kServoTest[] = {{0, 0, 0},      {1500, 34, 0},  {2700, 34, 0},
+                                 {4700, -34, 0}, {5900, -34, 0}, {7400, 0, 0},
+                                 {8000, 0, 0},   {9200, 0, 20},  {10000, 0, 20},
+                                 {11600, 0, -20}, {12400, 0, -20}, {13600, 0, 0}};
+static volatile uint32_t servoTestStart = 0;
+static volatile bool servoTestActive = false;
 
 bool i2cProbe(uint8_t a) {
   Wire.beginTransmission(a);
@@ -279,9 +287,32 @@ static void faceTask(void *) {
     s = fs;
     portEXIT_CRITICAL(&faceMux);
 
-    // Target pose: look command > emotion gesture > base state (+ idle glances).
+    // Target pose: servo test > look command > emotion gesture > base state.
     Pose target;
-    if (s.lookActive)
+    static int testLeg = -1;
+    if (servoTestActive) {
+      uint32_t t = now - servoTestStart;
+      const int n = sizeof(kServoTest) / sizeof(Key);
+      if (t >= kServoTest[n - 1].t) {
+        servoTestActive = false;
+        testLeg = -1;
+        Serial.printf("SERVO TEST done, pos pan=%d tilt=%d\n", servoPos[0], servoPos[1]);
+      }
+      int i = 1;
+      while (i < n - 1 && kServoTest[i].t <= t)
+        i++;
+      if (i != testLeg && servoTestActive) {
+        testLeg = i;
+        Serial.printf("SERVO TEST -> pan %+d tilt %+d ticks (pulse %d / %d us)\n",
+                      kServoTest[i].pan, kServoTest[i].tilt,
+                      (SERVO_CENTER + PAN_SIGN * kServoTest[i].pan) * 20000 / 4096,
+                      (SERVO_CENTER + TILT_SIGN * kServoTest[i].tilt) * 20000 / 4096);
+      }
+      const Key &a = kServoTest[i - 1], &b = kServoTest[min(i, n - 1)];
+      float u = b.t > a.t ? min(1.0f, float(t - a.t) / float(b.t - a.t)) : 1;
+      u = u * u * (3 - 2 * u);
+      target = {lerpRound(a.pan, b.pan, u), lerpRound(a.tilt, b.tilt, u)};
+    } else if (s.lookActive)
       target = s.look;
     else if (s.gestureActive)
       target = gesturePose(s.gesture, now - s.gestureStart);
@@ -368,8 +399,20 @@ void servoArm(bool on) {
   p.putBool("servo", on);
   p.end();
   servoArmed = on;
+  if (!on)
+    servoTestActive = false;
   if (!hasPwm)
     Serial.println("PCA9685 not detected: nothing to arm");
+}
+
+void servoTest() {
+  if (!servoArmed || !hasPwm) {
+    Serial.println("SERVO TEST: arm the servos first (send 'arm')");
+    return;
+  }
+  servoTestStart = millis();
+  servoTestActive = true;
+  Serial.println("SERVO TEST start (~14 s). Send 'disarm' to stop.");
 }
 
 void faceReact(Gesture g, Source src) {
