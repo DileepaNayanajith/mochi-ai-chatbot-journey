@@ -10,8 +10,8 @@
 #define PCA9685_ADDR 0x40
 
 // PCA9685 channels.
-#define SERVO_CH_PAN 0  // head rotation
-#define SERVO_CH_TILT 1 // head vertical movement
+#define SERVO_CH_PAN 1  // head rotation (left/right), PCA9685 channel 1
+#define SERVO_CH_TILT 2 // head up/down, PCA9685 channel 2
 
 // INMP441 microphone (L/R tied to GND -> left slot).
 #define PIN_MIC_BCLK 8

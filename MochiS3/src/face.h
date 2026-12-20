@@ -380,8 +380,8 @@ void initFace() {
   }
   if (hasPwm) {
     pcaInit();
-    pcaWrite(SERVO_CH_PAN, -1); // outputs off until armed
-    pcaWrite(SERVO_CH_TILT, -1);
+    for (int ch = 0; ch < 16; ch++) // all outputs off until armed
+      pcaWrite(ch, -1);
   }
   Preferences p;
   p.begin("mochi", true);

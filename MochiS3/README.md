@@ -10,8 +10,8 @@ MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on a 
 |---|---|---|---|
 | SH1106 1.3" OLED 128x64 | SDA / SCL | 5 / 6 | I2C address 0x3C, VCC 3V3 |
 | PCA9685 servo driver | SDA / SCL | 5 / 6 | I2C address 0x40, 50 Hz, VCC 3V3, OE to GND |
-| PCA9685 CH0 | Pan servo | n/a | Head rotation |
-| PCA9685 CH1 | Tilt servo | n/a | Head up/down |
+| PCA9685 CH1 | Pan servo | n/a | Head rotation (left/right) |
+| PCA9685 CH2 | Tilt servo | n/a | Head up/down |
 | INMP441 microphone | BCLK (SCK) | 8 | VDD 3V3 |
 | | WS | 9 | |
 | | SD | 11 | |
