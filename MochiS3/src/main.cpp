@@ -26,7 +26,6 @@
 #define MIC_RATE 16000
 #define FRAME_SAMPLES 960   // 60 ms at 16 kHz
 #define MAX_TALK_MS 15000
-#define SPEAKER_SHIFT 1     // playback attenuation (>> n); 0 = full scale
 #define HELLO_TIMEOUT_MS 10000
 
 SET_LOOP_TASK_STACK_SIZE(49152);
@@ -114,6 +113,21 @@ void setStatus(const char *s) {
 }
 
 // ---------------------------------------------------------------- audio
+// Speech volume in percent (100 = as sent by XiaoZhi). Peaks above ~75% of
+// full scale are rounded off instead of clipping harshly.
+int speakerVolume = 180;
+int speechPeak = 0; // loudest decoded sample of the current reply
+
+inline int16_t speakerSample(int16_t in) {
+  const float knee = 24000, room = 8000;
+  float x = in * speakerVolume / 100.0f, a = fabsf(x);
+  if (a > knee) {
+    a = knee + room * (a - knee) / (a - knee + room);
+    x = x < 0 ? -a : a;
+  }
+  return int16_t(x);
+}
+
 void playTone(int hz, int ms, int amp) {
   const int chunk = 240;
   int16_t buf[chunk * 2];
@@ -132,8 +146,8 @@ void playTone(int hz, int ms, int amp) {
 }
 
 void startupChime() {
-  playTone(880, 110, 2500);
-  playTone(1320, 140, 2500);
+  playTone(880, 110, 8000);
+  playTone(1320, 140, 8000);
   spkClear();
   Serial.println("SPEAKER test tone played (880 Hz + 1320 Hz)");
 }
@@ -390,8 +404,10 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     int n = opus_decode(dec, data, len, pcm, 2880, 0);
     if (n <= 0)
       return;
-    for (int i = 0; i < n; i++)
-      stereo[2 * i] = stereo[2 * i + 1] = pcm[i] >> SPEAKER_SHIFT;
+    for (int i = 0; i < n; i++) {
+      speechPeak = max(speechPeak, abs(int(pcm[i])));
+      stereo[2 * i] = stereo[2 * i + 1] = speakerSample(pcm[i]);
+    }
     spkWrite(stereo, n * 4, 200);
     return;
   }
@@ -661,7 +677,17 @@ void serialCommand(String v) {
     scanRequest = true;
   else if (v == "mic")
     micTest(3000, true);
-  else if (v == "tone")
+  else if (v.startsWith("volume")) { // "volume" shows it, "volume 150" saves it
+    Preferences p;
+    p.begin("mochi", false);
+    if (v.length() > 7) {
+      speakerVolume = constrain(v.substring(7).toInt(), 10, 300);
+      p.putInt("volume", speakerVolume);
+    }
+    p.end();
+    Serial.printf("VOLUME %d%% (last speech peak %d of 32767)\n", speakerVolume, speechPeak);
+    speechPeak = 0;
+  } else if (v == "tone")
     startupChime();
   else if (v == "status")
     printStatus();
@@ -742,6 +768,12 @@ void setup() {
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   initFace();
   setStatus("HARDWARE TEST");
+  {
+    Preferences p;
+    p.begin("mochi", true);
+    speakerVolume = p.getInt("volume", speakerVolume);
+    p.end();
+  }
   audioOk = audioBegin(MIC_RATE, spkRate);
   if (!audioOk)
     setStatus("I2S ERROR");
@@ -952,7 +984,7 @@ void loop() {
     if ((wakeHit && millis() - turnEndedAt > 1000) || pending) {
       Serial.printf("WAKE WORD detected: %s\n", wnWord);
       wakePause();
-      playTone(1320, 70, 2000); // short "I'm here" blip
+      playTone(1320, 70, 8000); // short "I'm here" blip
       spkClear();
       tapMode = serialTalk = false;
       listen(true, true);

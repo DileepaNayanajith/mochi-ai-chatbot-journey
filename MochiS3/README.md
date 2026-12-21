@@ -87,7 +87,7 @@ On every boot the firmware prints:
 4. `MIC test 1000 ms: dc=… rms=… peak=…`. The RMS rises when you speak; `SILENT` means you should check the SD wire and L/R.
 5. A Wi-Fi scan saying whether the configured SSID is visible, then the XiaoZhi connection status.
 
-Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `arm`, `disarm`, `servotest` (slow ~30° pan swing and small tilt, then neutral), `chtest` (moves PCA9685 channels 0-3 one at a time to find the wiring), any gesture name, `look left|right|up|down|center|up_left|up_right|down_left|down_right`, `lookdemo` (smooth combined pan+tilt loop), `talk` / `send` (push-to-talk without the button), `reboot`, `forget` (new XiaoZhi identity).
+Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `volume 10-300` (speech volume in percent, saved; default 180, peaks are soft-limited), `arm`, `disarm`, `servotest` (slow ~30° pan swing and small tilt, then neutral), `chtest` (moves PCA9685 channels 0-3 one at a time to find the wiring), any gesture name, `look left|right|up|down|center|up_left|up_right|down_left|down_right`, `lookdemo` (smooth combined pan+tilt loop), `talk` / `send` (push-to-talk without the button), `reboot`, `forget` (new XiaoZhi identity).
 
 ## Servo safety
 
