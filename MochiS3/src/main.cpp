@@ -1,4 +1,4 @@
-// MOCHI S3: XiaoZhi WebSocket voice client with OLED eyes and pan/tilt head.
+// MOCHI S3: Gemini Live / XiaoZhi WebSocket voice client with OLED eyes and pan/tilt head.
 // Protocol reference: https://github.com/78/xiaozhi-esp32/tree/main/docs
 // (ota.md, websocket.md, mcp-protocol.md). This is an independent Arduino
 // client, not the upstream ESP-IDF image.
@@ -55,13 +55,17 @@ NetState net = NET_OFF;
 uint32_t netRetryAt = 0, otaBackoff = 10000;
 int actAttempts = 0;
 
+#ifndef MOCHI_WAKE_WORD
+#define MOCHI_WAKE_WORD 0
+#endif
+uint32_t wakePendingAt = 0; // wake word or button while the server was reconnecting
+
 #if MOCHI_WAKE_WORD
 // WakeNet runs in its own task, so it keeps hearing "Jarvis" while the main
 // loop is blocked by a Wi-Fi/TLS reconnect. The loop owns the mic when
 // wakeRun is false.
 volatile bool wakeRun = false, wakeBusy = false, wakeHit = false, wakeTest = false;
 volatile float wakeGain = 4.0f; // extra gain for WakeNet only
-uint32_t wakePendingAt = 0;     // wake heard while XiaoZhi was reconnecting
 
 void wakeTask(void *) {
   static int32_t in[512];
@@ -294,6 +298,20 @@ void sendDoc(JsonDocument &d) {
   ws.sendTXT(s);
 }
 
+static const char REACT_DESC[] =
+    "Physically express Mochi's feeling with OLED eyes and a smooth head movement. "
+    "Call it once, before or while replying, whenever the conversation has emotional "
+    "meaning. Choose from the meaning of the whole conversation, not single words: "
+    "happy or excited for good news and achievements, sad for bad news or when the "
+    "user is hurting (show sympathy), angry only for playful indignation, surprised "
+    "for unexpected news, curious for interesting questions, confused when unclear, "
+    "thinking while reasoning, love for affection or thanks, sleepy when tired or "
+    "saying good night, nod when you agree or say yes, shake when you disagree or say "
+    "no, neutral otherwise.";
+static const char LOOK_DESC[] =
+    "Turn Mochi's head in a direction when the user asks it to look somewhere. "
+    "Movement is bounded. The head keeps looking there until another look (use center to return) or gesture, or 60 seconds.";
+
 void addTool(JsonArray tools, const char *name, const char *desc, const char *prop,
              const char *const *values, int count) {
   auto t = tools.add<JsonObject>();
@@ -340,22 +358,13 @@ void mcp(JsonVariant p) {
     for (int i = 0; i < G_COUNT; i++)
       gestures[i] = GESTURE_NAMES[i];
     addTool(tools, "self.robot.react",
-            "Physically express Mochi's feeling with OLED eyes and a smooth head movement. "
-            "Call it once, before or while replying, whenever the conversation has emotional "
-            "meaning. Choose from the meaning of the whole conversation, not single words: "
-            "happy or excited for good news and achievements, sad for bad news or when the "
-            "user is hurting (show sympathy), angry only for playful indignation, surprised "
-            "for unexpected news, curious for interesting questions, confused when unclear, "
-            "thinking while reasoning, love for affection or thanks, sleepy when tired or "
-            "saying good night, nod when you agree or say yes, shake when you disagree or say "
-            "no, neutral otherwise.",
+            REACT_DESC,
             "gesture", gestures, G_COUNT);
     const char *dirs[LOOK_COUNT];
     for (int i = 0; i < LOOK_COUNT; i++)
       dirs[i] = LOOK_NAMES[i];
     addTool(tools, "self.robot.look",
-            "Turn Mochi's head in a direction when the user asks it to look somewhere. "
-            "Movement is bounded. The head keeps looking there until another look (use center to return) or gesture, or 60 seconds.",
+            LOOK_DESC,
             "direction", dirs, LOOK_COUNT);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
@@ -389,6 +398,8 @@ void endSpeaking() {
 }
 
 void abortSpeaking();
+
+#include "gemini.h"
 
 void eventWS(WStype_t type, uint8_t *data, size_t len) {
   lastEvent = millis();
@@ -535,6 +546,11 @@ bool startWebSocket(JsonDocument &d) {
 }
 
 void otaStep() {
+  if (gemini) {
+    startGemini();
+    net = NET_WS;
+    return;
+  }
   JsonDocument d;
   setStatus("CHECKING XIAOZHI");
   int code = otaPost(false, d);
@@ -619,11 +635,19 @@ void listen(bool start, bool autoMode = false) {
   d["mode"] = autoMode ? "auto" : "manual"; // auto: server VAD ends the turn
   autoTurn = start && autoMode;
   d["state"] = start ? "start" : "stop";
-  sendDoc(d);
+  if (!gemini)
+    sendDoc(d);
+  else if (!start)
+    ws.sendTXT("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
+  if (start)
+    gemHeard = false;
+  gemLastUse = millis();
   recording = start;
   armed = false;
   faceBase(start ? B_LISTENING : B_THINKING);
   setStatus(start ? "LISTENING" : "THINKING");
+  if (!start)
+    replyDueAt = millis();
   if (start) {
     muteUntil = replyDueAt = 0;
     wakePause();
@@ -643,7 +667,11 @@ void abortSpeaking() {
   d["type"] = "abort";
   d["session_id"] = sid;
   d["reason"] = "wake_word_detected";
-  sendDoc(d);
+  if (gemini) { // no cancel message exists: drop the rest of this reply
+    gemMute = !gemTurnDone;
+    gemClear();
+  } else
+    sendDoc(d);
   spkClear();
   speaking = false;
   Serial.println("Barge-in: aborted TTS");
@@ -789,6 +817,15 @@ void serialCommand(String v) {
     Serial.printf("WAKETEST %s\n", wakeTest ? "on" : "off");
   }
 #endif
+  else if (v == "brain gemini" || v == "brain xiaozhi") { // saved; restarts
+    Preferences p;
+    p.begin("mochi", false);
+    p.putString("brain", v.substring(6));
+    p.end();
+    Serial.printf("Brain set to %s; rebooting\n", v.substring(6).c_str());
+    delay(200);
+    ESP.restart();
+  }
   else if (v == "reboot")
     ESP.restart();
   else if (v == "forget") { // new XiaoZhi identity (needs re-binding)
@@ -845,6 +882,15 @@ void setup() {
   wakeRun = wakeOk;
   Serial.printf("Wake word: %s\n", wakeOk ? "say \"Jarvis\" to talk" : "unavailable (button only)");
 #endif
+  {
+    Preferences p;
+    p.begin("mochi", true);
+    gemini = MOCHI_WAKE_WORD && strlen(GEMINI_API_KEY) > 20 && p.getString("brain", "gemini") == "gemini";
+    p.end();
+    if (gemini)
+      gemini = gemBegin();
+    Serial.printf("Brain: %s\n", gemini ? "Google Gemini (Sinhala + English)" : "XiaoZhi (English)");
+  }
   faceReact(G_HAPPY, SRC_LOCAL);
   if (!strlen(WIFI_NAME)) {
     setStatus("SERIAL DEMO (NO WIFI)");
@@ -950,7 +996,26 @@ void loop() {
   }
 
   // NET_WS
+  if (gemini && !ready) {
+    if (button.pressedEdge || (wakePendingAt && millis() - wakePendingAt < 1000)) {
+      if (button.pressedEdge)
+        wakePendingAt = millis(); // listen as soon as we are connected
+      gemLastUse = millis();
+    }
+    if (!wsConnectedAt && millis() - gemLastUse > GEM_SLEEP_MS) {
+      static uint32_t noted = 0;
+      if (noted != gemLastUse) {
+        noted = gemLastUse;
+        Serial.println("GEMINI sleeping: say Jarvis or press the button to reconnect");
+        setStatus("SLEEPING");
+      }
+      delay(10);
+      return;
+    }
+  }
   ws.loop();
+  if (gemini)
+    gemLoop();
   if (wsConnectedAt && !ready && millis() - wsConnectedAt > HELLO_TIMEOUT_MS) {
     Serial.println("No server hello in time; reconnecting");
     wsConnectedAt = 0;
@@ -962,11 +1027,17 @@ void loop() {
     ws.disconnect();
     wsFailures = 0;
     net = NET_OTA;
-    netRetryAt = millis() + 5000;
+    netRetryAt = millis() + (gemini ? 30000 : 5000);
     return;
   }
   if (speaking && millis() - lastEvent > 15000)
     endSpeaking();
+  if (replyDueAt && !chat && !speaking && !recording && millis() - replyDueAt > 12000) {
+    replyDueAt = 0; // nothing was heard or no answer came
+    Serial.println("No reply; back to idle");
+    faceBase(B_IDLE);
+    setStatus("HOLD TO TALK");
+  }
   if (!ready) {
     delay(2);
     return;
@@ -1066,9 +1137,13 @@ void loop() {
     if (n == sizeof(raw)) {
       for (int i = 0; i < FRAME_SAMPLES; i++)
         pcm[i] = constrain(raw[i] >> 13, -32768, 32767);
-      int bytes = opus_encode(enc, pcm, FRAME_SAMPLES, packet, sizeof(packet));
-      if (bytes > 0)
-        ws.sendBIN(packet, bytes);
+      if (gemini)
+        gemSendAudio(pcm, FRAME_SAMPLES);
+      else {
+        int bytes = opus_encode(enc, pcm, FRAME_SAMPLES, packet, sizeof(packet));
+        if (bytes > 0)
+          ws.sendBIN(packet, bytes);
+      }
     }
   } else
     delay(2);

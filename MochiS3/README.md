@@ -2,7 +2,7 @@
 
 A standalone PlatformIO (Arduino) project for the MOCHI desktop robot. It runs on an ESP32-S3 Zero with 4 MB flash and 2 MB QSPI PSRAM. Open this folder in VS Code, not the parent repository.
 
-MOCHI talks through the free XiaoZhi cloud (xiaozhi.me) using push-to-talk on a momentary button. It shows its emotions with OLED eyes and a pan/tilt head.
+MOCHI talks through Google Gemini Live (Sinhala and English) or the free XiaoZhi cloud (xiaozhi.me, English), using a push button or the wake word "Jarvis". It shows its emotions with OLED eyes and a pan/tilt head.
 
 ## Final wiring
 
@@ -73,9 +73,22 @@ Copy `src/secrets.example.h` to `src/secrets.h` and fill in a **2.4 GHz** networ
 ```c
 #define WIFI_NAME "your-ssid"
 #define WIFI_PASS "your-password"
+#define GEMINI_API_KEY "your-key"   // optional, enables Sinhala
 ```
 
 Git ignores `src/secrets.h`. Never commit it, and never share a firmware image built with it. If `WIFI_NAME` is empty, the robot boots in serial demo mode.
+
+## Google Gemini brain (Sinhala + English)
+
+With a `GEMINI_API_KEY` in `src/secrets.h` ([create one here](https://aistudio.google.com/apikey)), the default build connects straight to the Gemini Live API. Without a key it uses XiaoZhi.
+
+- Model: `gemini-4-live`, chosen because its free tier lists no daily request limit (`gemini-live-1` allows 20 requests a day). Override with `#define GEMINI_MODEL` or `GEMINI_VOICE` in `src/secrets.h`.
+- Gemini calls `react` and `look` for eyes and head movement. The button, continuous chat and "Jarvis" use the same controls with both brains.
+- `brain gemini` / `brain xiaozhi` in the serial monitor switches and restarts; the choice is saved.
+- After 10 idle minutes it stops reconnecting. Say "Jarvis" or press the button to wake it.
+- On the free tier, Google may use conversations to improve its products.
+- The key is compiled into the firmware image, so do not share a built `.bin`.
+- `tools/patch_websockets.py` raises the WebSockets library's 15 KB message limit during the build.
 
 ## Startup self-test (serial monitor, 115200)
 
@@ -135,11 +148,12 @@ Things to try: "I passed my exam!" (excited/happy plus a congratulation), "I had
 | `src/audio.h` | I2S mic/speaker wrapper (legacy driver on Arduino 2, i2s_std on Arduino 3+) |
 | `src/wakeword.h` | esp-sr WakeNet "Jarvis" detector |
 | `partitions_ww.csv`, `tools/flash_wakeword_model.sh` | Flash layout and model flasher for the wake-word build |
+| `src/gemini.h`, `tools/patch_websockets.py` | Gemini Live client and the library patch it needs |
 | `src/roots.h` | Public CA certificates for TLS |
 | `tests/motion.cpp` | Host unit tests for gestures |
 
 ## Known limits
 
 - Wake word is "Jarvis" only (no custom phrase yet), no echo cancellation (so the wake word is not listened for while MOCHI speaks), no MQTT/UDP transport, no firmware OTA download.
-- English is the tested language. Sinhala recognition depends on the cloud and has not been verified.
-- Audio goes to the XiaoZhi cloud service.
+- Sinhala needs the Gemini brain; XiaoZhi was tested in English only.
+- Audio goes to Google or XiaoZhi, depending on the active brain.
