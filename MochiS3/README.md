@@ -92,8 +92,8 @@ Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`,
 ## Servo safety
 
 - Servo outputs are **off by default**: the PCA9685 sends no pulses and the servos stay limp.
-- Before enabling them, remove the servo horns or check that the head can move freely about ±26° pan and ±18° tilt. Then send `arm`. The setting is saved in NVS, and `disarm` switches the outputs off again.
-- On arming, both servos go to neutral (about 1.5 ms). All motion is eased and rate-limited (at most 7 ticks per 20 ms) and clamped to ±60 ticks pan and ±40 ticks tilt. There are no full-range sweeps.
+- Before enabling them, remove the servo horns or check that the head can move freely about ±44° pan and ±26° tilt. Then send `arm`. The setting is saved in NVS, and `disarm` switches the outputs off again.
+- On arming, both servos go to neutral (about 1.5 ms). All motion is eased and rate-limited (at most 7 ticks per 20 ms) and clamped to ±100 ticks pan and ±60 ticks tilt. There are no full-range sweeps.
 - If a servo moves the wrong way, flip `PAN_SIGN` or `TILT_SIGN` (defaults 1 and -1 for MOCHI's mounting) with `-DPAN_SIGN=…` / `-DTILT_SIGN=…` build flags.
 - Cut the power immediately if you hear buzzing or the head binds.
 

@@ -7,10 +7,10 @@
 #include <string.h>
 
 #define SERVO_CENTER 307 // ~1.5 ms pulse
-#define PAN_LIMIT 60     // +/- ~26 degrees
-#define TILT_LIMIT 40    // +/- ~18 degrees
-#define LOOK_PAN 55
-#define LOOK_TILT 30
+#define PAN_LIMIT 100    // +/- ~44 degrees (1.0-2.0 ms pulse)
+#define TILT_LIMIT 60    // +/- ~26 degrees
+#define LOOK_PAN 100
+#define LOOK_TILT 60
 #define GESTURE_SCALE 1.5f // keyframe amplitude multiplier
 
 enum Gesture {

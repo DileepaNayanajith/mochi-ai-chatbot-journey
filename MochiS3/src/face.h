@@ -58,11 +58,12 @@ static const Key kServoTest[] = {{0, 0, 0},      {1500, 34, 0},  {2700, 34, 0},
                                  {8000, 0, 0},   {9200, 0, 20},  {10000, 0, 20},
                                  {11600, 0, -20}, {12400, 0, -20}, {13600, 0, 0}};
 // Combined pan+tilt demo: smooth loop through all diagonals and back.
-static const Key kLookDemo[] = {{0, 0, 0},        {1200, 50, 0},    {2200, 50, 28},
-                                {3700, -50, 28},  {4700, -50, -28}, {6200, 50, -28},
-                                {7200, 50, 0},    {8400, 0, 0},     {9400, 35, 20},
-                                {10600, -35, -20}, {11800, -35, 20}, {13000, 35, -20},
-                                {14200, 0, 0}};
+static const Key kLookDemo[] = {
+    {0, 0, 0},
+    {1500, LOOK_PAN, 0},           {2700, LOOK_PAN, LOOK_TILT},
+    {5200, -LOOK_PAN, LOOK_TILT},  {7200, -LOOK_PAN, -LOOK_TILT},
+    {9700, LOOK_PAN, -LOOK_TILT},  {10900, LOOK_PAN, 0},
+    {12400, 0, 0}};
 static const Key *testKeys = kServoTest;
 static int testCount = sizeof(kServoTest) / sizeof(Key);
 static volatile uint32_t servoTestStart = 0;
