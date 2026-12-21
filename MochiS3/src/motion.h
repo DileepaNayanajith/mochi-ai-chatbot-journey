@@ -138,7 +138,7 @@ inline bool gestureFromName(const char *s, Gesture &out) {
   static const struct {
     const char *name;
     Gesture g;
-  } alias[] = {{"laughing", G_EXCITED},   {"friendly", G_HAPPY},   {"funny", G_HAPPY},       {"silly", G_EXCITED},
+  } alias[] = {{"laughing", G_EXCITED},   {"friendly", G_HAPPY},   {"nods", G_NOD},   {"funny", G_HAPPY},       {"silly", G_EXCITED},
                {"winking", G_HAPPY},      {"confident", G_HAPPY},   {"delicious", G_HAPPY},
                {"cool", G_HAPPY},         {"relaxed", G_NEUTRAL},   {"crying", G_SAD},
                {"embarrassed", G_SAD},    {"concerned", G_SAD},     {"loving", G_LOVE},

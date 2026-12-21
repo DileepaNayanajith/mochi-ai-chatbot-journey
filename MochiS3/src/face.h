@@ -2,6 +2,7 @@
 // OLED eyes and pan/tilt head, driven from one FreeRTOS task so animation
 // stays smooth while the network/audio loop blocks. Other tasks only post
 // requests through the small API at the bottom (faceReact, faceBase, ...).
+#include "planner.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <U8g2lib.h>
@@ -256,6 +257,41 @@ static void drawCode(const char *code) {
   oled.setFont(u8g2_font_5x7_tf);
 }
 
+// Clock, countdown and alert text (set by main.cpp, drawn by the face task).
+static volatile uint32_t countdownEnd = 0; // UTC seconds, 0 = none
+static char alertTitle[16] = "", alertText[44] = "";
+
+static void drawCentered(const char *s, int y) { oled.drawStr(max(0, (128 - (int)oled.getStrWidth(s)) / 2), y, s); }
+
+static void drawAlert(const char *title, const char *text) {
+  oled.drawRFrame(0, 0, 128, 53, 4);
+  oled.setFont(u8g2_font_7x14B_tf);
+  drawCentered(title, 20);
+  oled.setFont(u8g2_font_6x10_tf);
+  char line[22];
+  size_t n = strlen(text), cut = n;
+  if (n > 20) { // wrap at the last space that fits
+    for (cut = 20; cut > 8 && text[cut] != ' ';)
+      cut--;
+    if (text[cut] != ' ')
+      cut = 20;
+  }
+  strlcpy(line, text, cut + 1);
+  drawCentered(line, n > cut ? 34 : 39);
+  if (n > cut) {
+    strlcpy(line, text + cut + (text[cut] == ' '), 21);
+    drawCentered(line, 46);
+  }
+  oled.setFont(u8g2_font_5x7_tf);
+}
+
+static void formatLeft(uint32_t left, char *b, size_t n) {
+  if (left >= 3600)
+    snprintf(b, n, "%u:%02u:%02u", unsigned(left / 3600), unsigned(left / 60 % 60), unsigned(left % 60));
+  else
+    snprintf(b, n, "%02u:%02u", unsigned(left / 60), unsigned(left % 60));
+}
+
 // ---------------------------------------------------------------- task
 static Gesture baseGesture(Base b) {
   switch (b) {
@@ -410,11 +446,33 @@ static void faceTask(void *) {
       oled.clearBuffer();
       oled.setFont(u8g2_font_5x7_tf);
       speakingNow = s.base == B_SPEAKING && e != G_LOVE && e != G_SLEEPY;
+      char title[sizeof(alertTitle)], text[sizeof(alertText)], corner[12] = "";
+      portENTER_CRITICAL(&faceMux);
+      strlcpy(title, alertTitle, sizeof(title));
+      strlcpy(text, alertText, sizeof(text));
+      portEXIT_CRITICAL(&faceMux);
+      uint32_t utc = uint32_t(time(nullptr)), end = countdownEnd;
+      uint32_t left = end > utc && utc > 1700000000 ? end - utc : 0;
+      if (left)
+        formatLeft(left, corner, sizeof(corner));
+      else if (utc > 1700000000) {
+        Local l = toLocal(utc);
+        snprintf(corner, sizeof(corner), "%02d:%02d", l.hour, l.minute);
+      }
       if (s.code[0])
         drawCode(s.code);
-      else
+      else if (title[0] && (now / 2000) % 2 == 0)
+        drawAlert(title, text);
+      else if (left && !title[0] && s.base == B_IDLE && (left <= 10 || (now / 4000) % 2)) {
+        oled.setFont(left >= 3600 ? u8g2_font_logisoso22_tn : u8g2_font_logisoso32_tn);
+        drawCentered(corner, 46); // big digits, alternating with the eyes
+        oled.setFont(u8g2_font_5x7_tf);
+      } else
         drawEyes(e, now, age, -servoPos[0] / 6, -servoPos[1] / 5);
       oled.drawStr(2, 63, s.status);
+      int cw = oled.getStrWidth(corner);
+      if (oled.getStrWidth(s.status) + cw < 118)
+        oled.drawStr(126 - cw, 63, corner);
       oled.sendBuffer();
     }
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -539,6 +597,20 @@ void faceLook(LookDir d) {
 void faceStatus(const char *s) {
   portENTER_CRITICAL(&faceMux);
   strlcpy(fs.status, s, sizeof(fs.status));
+  portEXIT_CRITICAL(&faceMux);
+}
+
+void faceCountdown(uint32_t endUtc) { countdownEnd = endUtc; }
+
+// Shows a banner over the eyes; an empty title removes it. The screen font has
+// no Sinhala letters, so such text is left out (Mochi says it instead).
+void faceAlert(const char *title, const char *text) {
+  bool ascii = true;
+  for (const char *c = text; *c; c++)
+    ascii &= uint8_t(*c) < 128;
+  portENTER_CRITICAL(&faceMux);
+  strlcpy(alertTitle, title, sizeof(alertTitle));
+  strlcpy(alertText, ascii ? text : "", sizeof(alertText));
   portEXIT_CRITICAL(&faceMux);
 }
 

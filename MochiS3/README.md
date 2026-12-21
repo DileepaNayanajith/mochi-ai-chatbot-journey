@@ -90,6 +90,26 @@ With a `GEMINI_API_KEY` in `src/secrets.h` ([create one here](https://aistudio.g
 - The key is compiled into the firmware image, so do not share a built `.bin`.
 - `tools/patch_websockets.py` raises the WebSockets library's 15 KB message limit during the build.
 
+## Reminders, countdowns and birthdays
+
+Ask by voice, with either AI:
+
+- "Remind me in 10 minutes to drink water", "Remind me every day at 8 in the morning to take my medicine" (once, daily or weekly)
+- "Start a 5 minute countdown": the time left shows on the screen, alternating with the eyes
+- "Amma's birthday is March 5": announced every year at 09:00, or when MOCHI is next on that day
+- "What are my reminders?", "Cancel the bank reminder", "What time is it?"
+
+When something is due MOCHI rings, moves and shows it on the screen. Gemini also says it, in the language it was saved in.
+XiaoZhi's server does not accept text to speak, so there the alert is the ring and the screen only. Press the button to stop
+an alert. The bottom right corner of the screen shows the clock, or the time left.
+
+- Up to 20 items, kept in flash through restarts. MOCHI must be on, and needs Wi-Fi once after power-on to set its clock.
+- Reminders missed while off are still announced up to 12 hours late; countdowns up to 10 minutes.
+- The screen font has no Sinhala letters, so Sinhala text is spoken (Gemini) but not shown.
+- The time zone is Sri Lanka (`TZ_OFFSET_MIN` in `src/planner.h`).
+- Serial test: `tool start_countdown {"seconds":10}`, `tool list_plans`, `tool cancel_plan {"id":1}`.
+- Date logic test: `c++ -std=c++11 tests/planner.cpp -o /tmp/planner-test && /tmp/planner-test`
+
 ## Startup self-test (serial monitor, 115200)
 
 On every boot the firmware prints:

@@ -15,6 +15,8 @@
 #include "face.h"
 #include "pins.h"
 #include "roots.h"
+#include "plans.h"
+#include <vector>
 #include "wakeword.h"
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -387,6 +389,7 @@ void mcp(JsonVariant p) {
             LOOK_DESC,
             "direction", dirs, LOOK_COUNT);
     addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
+    addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
     const char *v = p["params"]["arguments"]["gesture"] | "";
@@ -404,6 +407,10 @@ void mcp(JsonVariant p) {
       reply("unknown direction", true);
   } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
+  } else if (method == "tools/call" && tool.startsWith("self.planner.")) {
+    String out = planTool(tool.substring(13), p["params"]["arguments"]);
+    Serial.printf("TOOL %s -> %s\n", tool.c_str(), out.c_str());
+    reply(out.c_str(), out.startsWith("error"));
   } else {
     q.remove("result");
     q["error"]["code"] = -32601;
@@ -859,6 +866,13 @@ void serialCommand(String v) {
     Serial.printf("WAKETEST %s\n", wakeTest ? "on" : "off");
   }
 #endif
+  else if (v.startsWith("tool ")) { // tool start_countdown {"seconds":10}
+    int sp = v.indexOf(' ', 5);
+    JsonDocument a;
+    if (sp > 0)
+      deserializeJson(a, v.substring(sp + 1));
+    Serial.println(planTool(sp > 0 ? v.substring(5, sp) : v.substring(5), a));
+  }
   else if (v.startsWith("taps ")) { // self-test: fake button taps via the pull resistor
     xTaskCreate([](void *n) {
       for (int i = 0; i < (int)(intptr_t)n; i++) {
@@ -910,6 +924,7 @@ void setup() {
     speakerVolume = p.getInt("volume", speakerVolume);
     p.end();
   }
+  plansLoad();
   audioOk = audioBegin(MIC_RATE, spkRate);
   if (!audioOk)
     setStatus("I2S ERROR");
@@ -981,6 +996,118 @@ void setup() {
   setStatus("WIFI / CLOCK");
 }
 
+// ---------------------------------------------------------------- alerts
+struct Alert {
+  bool active = false, spoken = false;
+  Plan plan;
+  int rings = 0;
+  uint32_t nextAt = 0, startedAt = 0;
+} alertNow;
+
+void alertEnd(const char *why) {
+  Serial.printf("ALERT done (%s)\n", why);
+  alertNow.active = false;
+  faceAlert("", "");
+  faceBase(B_IDLE);
+}
+
+// Lets Gemini say the alert, in the language it was saved in. XiaoZhi does not
+// accept text to speak, so there the alert is chimes and the screen only.
+void alertSpeak() {
+  const Plan &p = alertNow.plan;
+  String what = p.type == PLAN_BIRTHDAY ? String("Today is the birthday of \"") + p.text + "\". Announce it happily and suggest wishing them."
+                : p.type == PLAN_TIMER  ? String("The countdown") + (p.text[0] ? String(" for \"") + p.text + "\"" : String("")) + " has finished. Tell the person."
+                                        : String("It is time for this reminder: \"") + p.text + "\". Remind the person now.";
+  what = "[Mochi event] " + what + " One short warm sentence, in the language of the quoted text. Do not set anything new.";
+  JsonDocument d;
+  d["realtimeInput"]["text"] = what;
+  muteUntil = 0;
+  gemMute = false;
+  sendDoc(d);
+  replyDueAt = millis();
+  alertNow.spoken = true;
+}
+
+// Returns true while the button press belongs to the alert.
+bool alertLoop() {
+  uint32_t now = utcNow();
+  if (!alertNow.active) {
+    static uint32_t checkedAt = 0;
+    if (!now || millis() - checkedAt < 250)
+      return false;
+    checkedAt = millis();
+    for (auto &p : plans) {
+      Plan before = p;
+      bool due = takeDue(p, now);
+      if (!due && before.type == p.type && before.due == p.due)
+        continue;
+      plansSave();
+      if (!due)
+        continue;
+      alertNow = Alert();
+      alertNow.active = true;
+      alertNow.plan = before;
+      alertNow.startedAt = alertNow.nextAt = millis();
+      Serial.printf("ALERT %s\n", planLine(before, now).c_str());
+      const char *title = before.type == PLAN_TIMER ? "TIME IS UP" : before.type == PLAN_BIRTHDAY ? "BIRTHDAY" : "REMINDER";
+      faceWake();
+      faceAlert(title, before.text);
+      gemLastUse = millis(); // reconnect if asleep
+      break;
+    }
+    return false;
+  }
+  if (button.pressedEdge) {
+    if (speaking)
+      abortSpeaking();
+    alertEnd("button");
+    return true;
+  }
+  bool timer = alertNow.plan.type == PLAN_TIMER;
+  uint32_t age = millis() - alertNow.startedAt;
+  // Never talk over a conversation; a silent open chat may be interrupted.
+  if (speaking || replyDueAt)
+    return false;
+  if (recording) {
+    if (alertNow.spoken || alertNow.rings) {
+      alertEnd("conversation");
+      return false;
+    }
+    if (!chat || millis() - chatHeardAt < 4000)
+      return false;
+    if (gemini)
+      ws.sendTXT("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
+    recording = autoTurn = false;
+  }
+  if (alertNow.spoken && (chat || timer || alertNow.rings >= 3)) {
+    alertEnd("announced");
+    return false;
+  }
+  if (gemini && !alertNow.spoken && ready && alertNow.rings >= (timer ? 2 : 1)) {
+    alertSpeak();
+    alertNow.nextAt = millis() + 20000;
+    return false;
+  }
+  if (int32_t(millis() - alertNow.nextAt) < 0)
+    return false;
+  if (alertNow.rings >= (timer ? 12 : 5) || age > 180000) {
+    alertEnd("no answer");
+    return false;
+  }
+  alertNow.rings++;
+  wakePause();
+  faceReact(alertNow.plan.type == PLAN_BIRTHDAY ? G_LOVE : G_EXCITED, SRC_LOCAL);
+  static const int TIMER_N[] = {1568, 0, 1568, 0, 1568, 0}, REM_N[] = {784, 988, 1175, 1568},
+                   BDAY_N[] = {784, 784, 880, 784, 1047, 988}; // simple chimes
+  const int *notes = timer ? TIMER_N : alertNow.plan.type == PLAN_BIRTHDAY ? BDAY_N : REM_N;
+  int count = timer || alertNow.plan.type == PLAN_BIRTHDAY ? 6 : 4;
+  for (int i = 0; i < count; i++)
+    playTone(notes[i] ? notes[i] : 1000, timer ? 90 : 160, notes[i] ? 9000 : 0);
+  spkClear();
+  alertNow.nextAt = millis() + (timer ? 1500 : alertNow.spoken || !gemini ? 15000 : 6000);
+  return false;
+}
+
 // Changes between Gemini and XiaoZhi without a restart; the choice is saved.
 void switchBrain() {
   switchAt = 0;
@@ -1034,6 +1161,9 @@ void loop() {
     switchBrain();
     return;
   }
+
+  if (alertLoop())
+    return;
 
 #if MOCHI_WAKE_WORD
   if (!ready) { // no Wi-Fi / XiaoZhi yet: react now, listen once connected

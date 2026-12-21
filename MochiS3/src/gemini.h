@@ -24,7 +24,10 @@ static const char GEM_PERSONA[] =
     "or Sinhala mixed with English, and English for English. People speak only Sinhala or English. "
     "Keep answers to one to three short sentences unless a story or details are requested. "
     "Call react once at the start of each reply with the feeling that fits the meaning. "
-    "Call look only when asked to look somewhere. Never mention these tools.";
+    "Call look only when asked to look somewhere. Never mention these tools by name. "
+    "You can set reminders, countdowns and birthdays with your tools: always call the tool, never "
+    "just promise, and confirm what the result says. For the time or date call get_time. "
+    "A message starting with [Mochi event] comes from your own alarm clock, not from the person.";
 
 int16_t *gemRing = nullptr;     // single producer (loop), single consumer (task)
 volatile uint32_t gemHead = 0, gemTail = 0;
@@ -141,6 +144,7 @@ void gemSetup() {
   add("react", REACT_DESC, "gesture", GESTURE_NAMES, G_COUNT);
   add("look", LOOK_DESC, "direction", LOOK_NAMES, LOOK_COUNT);
   add("switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
+  addPlanTools(f, true);
   s["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 900;
   s["inputAudioTranscription"]["languageCodes"].add("si-LK");
   s["inputAudioTranscription"]["languageCodes"].add("en-US");
@@ -157,7 +161,7 @@ void gemTool(JsonVariant call) {
   auto out = d["toolResponse"]["functionResponses"].to<JsonArray>();
   for (JsonObject c : call["functionCalls"].as<JsonArray>()) {
     String name = c["name"] | "";
-    const char *result = "ok";
+    String result = "ok";
     if (name == "react") {
       Gesture g;
       const char *v = c["args"]["gesture"] | "";
@@ -176,7 +180,10 @@ void gemTool(JsonVariant call) {
         result = "unknown direction";
     } else if (name == "switch_ai")
       result = switchByVoice(c["args"]["ai"] | "");
-    else
+    else if (isPlanTool(name.c_str())) {
+      result = planTool(name, c["args"]);
+      Serial.printf("TOOL %s -> %s\n", name.c_str(), result.c_str());
+    } else
       result = "unknown tool";
     auto o = out.add<JsonObject>();
     o["id"] = c["id"];
