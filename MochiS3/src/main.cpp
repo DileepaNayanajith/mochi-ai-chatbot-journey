@@ -115,7 +115,7 @@ void setStatus(const char *s) {
 // ---------------------------------------------------------------- audio
 // Speech volume in percent (100 = as sent by XiaoZhi). Peaks above ~75% of
 // full scale are rounded off instead of clipping harshly.
-int speakerVolume = 180;
+int speakerVolume = 120;
 int speechPeak = 0; // loudest decoded sample of the current reply
 
 inline int16_t speakerSample(int16_t in) {
