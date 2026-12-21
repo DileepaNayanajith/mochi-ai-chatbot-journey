@@ -50,15 +50,62 @@ uint32_t netRetryAt = 0, otaBackoff = 10000;
 int actAttempts = 0;
 
 #if MOCHI_WAKE_WORD
-// Reads one mic frame into WakeNet. Returns true on "Jarvis".
-bool wakeListen() {
-  size_t n = 0;
-  micRead(raw, sizeof(raw), &n, 100);
-  int samples = n / 4;
-  for (int i = 0; i < samples; i++)
-    pcm[i] = constrain(raw[i] >> 13, -32768, 32767);
-  return samples && wakeFeed(pcm, samples);
+// WakeNet runs in its own task, so it keeps hearing "Jarvis" while the main
+// loop is blocked by a Wi-Fi/TLS reconnect. The loop owns the mic when
+// wakeRun is false.
+volatile bool wakeRun = false, wakeBusy = false, wakeHit = false, wakeTest = false;
+volatile float wakeGain = 4.0f; // extra gain for WakeNet only
+uint32_t wakePendingAt = 0;     // wake heard while XiaoZhi was reconnecting
+
+void wakeTask(void *) {
+  static int32_t in[512];
+  static int16_t out[512];
+  float dc = 0;
+  uint32_t lastHit = 0, meterAt = 0;
+  int peak = 0, hits = 0;
+  for (;;) {
+    wakeBusy = wakeRun;
+    if (!wakeBusy) {
+      vTaskDelay(pdMS_TO_TICKS(5));
+      continue;
+    }
+    size_t n = 0;
+    micRead(in, sizeof(in), &n, 100);
+    int samples = n / 4;
+    for (int i = 0; i < samples; i++) {
+      float x = in[i] / 8192.0f;
+      dc += (x - dc) * 0.002f; // remove the microphone's DC offset
+      int v = int((x - dc) * wakeGain);
+      out[i] = constrain(v, -32768, 32767);
+      peak = max(peak, abs(v));
+    }
+    if (samples && wakeFeed(out, samples) && millis() - lastHit > 1000) {
+      lastHit = millis();
+      if (wakeTest)
+        Serial.printf("WAKETEST hit %d\n", ++hits);
+      else
+        wakeHit = true;
+    }
+    if (millis() - meterAt > 1000) {
+      if (wakeTest)
+        Serial.printf("WAKETEST peak=%d\n", peak);
+      else
+        hits = 0;
+      peak = 0;
+      meterAt = millis();
+    }
+  }
 }
+
+// Stops the wake task's mic use before the main loop reads the mic.
+void wakePause() {
+  wakeRun = false;
+  for (int i = 0; i < 40 && wakeBusy; i++)
+    delay(5);
+  wakeHit = false;
+}
+#else
+void wakePause() {}
 #endif
 
 void setStatus(const char *s) {
@@ -93,6 +140,7 @@ void startupChime() {
 
 // Reads `ms` of microphone audio and prints DC, RMS and peak levels.
 void micTest(int ms, bool verbose) {
+  wakePause();
   size_t n;
   for (int i = 0; i < 4; i++) // discard start-up frames
     micRead(raw, sizeof(raw), &n, 100);
@@ -542,6 +590,7 @@ void listen(bool start, bool autoMode = false) {
   faceBase(start ? B_LISTENING : B_THINKING);
   setStatus(start ? "LISTENING" : "THINKING");
   if (start) {
+    wakePause();
     talkStart = millis();
     opus_encoder_ctl(enc, OPUS_RESET_STATE);
     size_t n;
@@ -658,6 +707,13 @@ void serialCommand(String v) {
 #if MOCHI_WAKE_WORD
   else if (v.startsWith("wakethr "))
     wakeSetThreshold(v.substring(8).toFloat());
+  else if (v.startsWith("wakegain ")) {
+    wakeGain = constrain(v.substring(9).toFloat(), 0.5f, 16.0f);
+    Serial.printf("WAKE gain %.1f\n", wakeGain);
+  } else if (v == "waketest") { // count detections without starting a turn
+    wakeTest = !wakeTest;
+    Serial.printf("WAKETEST %s\n", wakeTest ? "on" : "off");
+  }
 #endif
   else if (v == "reboot")
     ESP.restart();
@@ -704,6 +760,9 @@ void setup() {
   Serial.printf("Opus encoder ready, heap free %u KB\n", (unsigned)(ESP.getFreeHeap() >> 10));
 #if MOCHI_WAKE_WORD
   wakeOk = wakeBegin();
+  if (wakeOk)
+    wakeOk = xTaskCreatePinnedToCore(wakeTask, "wake", 8192, nullptr, 2, nullptr, 0) == pdPASS;
+  wakeRun = wakeOk;
   Serial.printf("Wake word: %s\n", wakeOk ? "say \"Jarvis\" to talk" : "unavailable (button only)");
 #endif
   faceReact(G_HAPPY, SRC_LOCAL);
@@ -760,14 +819,19 @@ void loop() {
   if (button.releasedEdge)
     Serial.println("BUTTON released");
 
-  if (net == NET_OFF || !enc) {
 #if MOCHI_WAKE_WORD
-    if (wakeOk && wakeListen()) {
-      Serial.println("WAKE WORD detected (offline)");
-      wakeReset();
+  if (!ready) { // no Wi-Fi / XiaoZhi yet: react now, listen once connected
+    wakeRun = wakeOk;
+    if (wakeHit) {
+      wakeHit = false;
+      wakePendingAt = millis();
+      Serial.println("WAKE WORD detected, XiaoZhi not connected; will listen when ready");
       faceReact(G_SURPRISED, SRC_LOCAL);
     }
+  }
 #endif
+
+  if (net == NET_OFF || !enc) {
     delay(10);
     return;
   }
@@ -824,13 +888,6 @@ void loop() {
   if (speaking && millis() - lastEvent > 15000)
     endSpeaking();
   if (!ready) {
-#if MOCHI_WAKE_WORD
-    if (wakeOk && wakeListen()) {
-      Serial.println("WAKE WORD detected, but XiaoZhi is not connected yet");
-      wakeReset();
-      faceReact(G_CONFUSED, SRC_LOCAL);
-    }
-#endif
     delay(2);
     return;
   }
@@ -887,19 +944,26 @@ void loop() {
     turnEndedAt = millis();
   }
 #if MOCHI_WAKE_WORD
-  // Idle: feed the microphone to WakeNet.
+  // Idle: the wake task listens for "Jarvis".
   if (wakeOk && !recording && !speaking) {
-    if (wakeListen() && millis() - turnEndedAt > 1000) {
+    wakeRun = true;
+    bool pending = wakePendingAt && millis() - wakePendingAt < 8000;
+    wakePendingAt = 0;
+    if ((wakeHit && millis() - turnEndedAt > 1000) || pending) {
       Serial.printf("WAKE WORD detected: %s\n", wnWord);
-      wakeReset();
+      wakePause();
       playTone(1320, 70, 2000); // short "I'm here" blip
       spkClear();
       tapMode = serialTalk = false;
       listen(true, true);
       faceReact(G_SURPRISED, SRC_LOCAL); // eyes pop open, head lifts
+    } else {
+      wakeHit = false;
+      delay(2);
     }
     return;
   }
+  wakeRun = false;
 #endif
   if (recording) {
     size_t n = 0;

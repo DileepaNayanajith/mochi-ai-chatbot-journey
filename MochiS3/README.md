@@ -59,7 +59,7 @@ The default PlatformIO environment, `mochi_ww`, runs on the newer Arduino core (
 2. Build and upload as usual (`pio run -t upload`). On boot the serial log shows `WAKE: wn9_jarvis_tts ready, word 'Jarvis' …`.
 3. Say **"Jarvis"**. MOCHI blips, its eyes pop open and its head lifts, and it starts listening hands-free. XiaoZhi's server detects when you stop talking (`listen` mode `auto`), then MOCHI replies with its usual emotions and gestures. If nothing is heard within 9 s, the turn ends.
 4. The push button still works exactly as before. Pressing it during a wake-word turn ends that turn.
-5. Tuning: `wakethr 0.70` raises the detection threshold (fewer false wakes), and `wakethr 0.60` makes detection easier. The default is 0.627.
+5. Tuning: the threshold is 0.50 (`WAKE_THRESHOLD`); the model's own 0.627 missed accented or slow pronunciations. `wakethr 0.60` gives fewer false wakes, `wakethr 0.45` makes it easier. `wakegain 4` sets the extra mic gain used for wake detection. `waketest` toggles a mode that counts detections and shows the mic level without starting a conversation. Detection runs in its own task, so it also works while XiaoZhi is reconnecting.
 
 Notes:
 - Wi-Fi TX power is set to 15 dBm. At the full 20 dBm, this board's antenna dropped most TCP connections on the new core; `nettest` and `txpower <quarter-dBm>` help diagnose this.

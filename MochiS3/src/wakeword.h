@@ -8,6 +8,8 @@
 #include "esp_wn_models.h"
 #include "model_path.h"
 
+#define WAKE_THRESHOLD 0.50f
+
 static const esp_wn_iface_t *wn = nullptr;
 static model_iface_data_t *wnData = nullptr;
 static int16_t *wnBuf = nullptr;
@@ -34,6 +36,8 @@ bool wakeBegin() {
   wnChunk = wn->get_samp_chunksize(wnData);
   wnBuf = (int16_t *)heap_caps_malloc(wnChunk * sizeof(int16_t), MALLOC_CAP_INTERNAL);
   wnWord = wn->get_word_name(wnData, 1);
+  // The model's default (0.627) missed accented or slow "Jarvis"; see README.
+  wn->set_det_threshold(wnData, WAKE_THRESHOLD, 1);
   Serial.printf("WAKE: %s ready, word '%s', %d Hz, chunk %d, threshold %.3f\n", name, wnWord,
                 wn->get_samp_rate(wnData), wnChunk, wn->get_det_threshold(wnData, 1));
   return wnBuf != nullptr;
