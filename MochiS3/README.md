@@ -87,7 +87,7 @@ On every boot the firmware prints:
 4. `MIC test 1000 ms: dc=… rms=… peak=…`. The RMS rises when you speak; `SILENT` means you should check the SD wire and L/R.
 5. A Wi-Fi scan saying whether the configured SSID is visible, then the XiaoZhi connection status.
 
-Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `volume 10-300` (speech volume in percent, saved; default 120, peaks are soft-limited), `arm`, `disarm`, `servotest` (slow ~30° pan swing and small tilt, then neutral), `chtest` (moves PCA9685 channels 0-3 one at a time to find the wiring), any gesture name, `look left|right|up|down|center|up_left|up_right|down_left|down_right`, `lookdemo` (smooth combined pan+tilt loop), `talk` / `send` (push-to-talk without the button), `reboot`, `forget` (new XiaoZhi identity).
+Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`, `volume 10-300` (speech volume in percent, saved; default 120, peaks are soft-limited), `arm`, `disarm`, `servotest` (slow ~30° pan swing and small tilt, then neutral), `chtest` (moves PCA9685 channels 0-3 one at a time to find the wiring), any gesture name, `look left|right|up|down|center|up_left|up_right|down_left|down_right`, `lookdemo` (smooth combined pan+tilt loop), `talk` / `send` (push-to-talk without the button), `chat` (start or stop a continuous chat), `reboot`, `forget` (new XiaoZhi identity).
 
 ## Servo safety
 
@@ -102,7 +102,7 @@ Serial commands: `help`, `status`, `scan`, `mic` (3 s live level meter), `tone`,
 1. Boot with Wi-Fi configured. The firmware syncs time over NTP, then POSTs device info to `https://api.tenclass.net/xiaozhi/ota/`.
 2. If the device is not yet bound, a 6-digit **activation code** appears on the OLED and on serial (`ACTIVATION CODE: …`). Add the device with that code in your account at https://xiaozhi.me. The firmware polls `…/ota/activate` (v1) until binding completes.
 3. The firmware then opens the WebSocket (protocol v1, `Authorization: Bearer <token>`, `Device-Id`, `Client-Id`). It sends `hello` with 16 kHz mono Opus at 60 ms frames and accepts 16 or 24 kHz downlink.
-4. Press and hold the button while speaking (15 s limit): the eyes switch to listening. Release it to send; the eyes switch to thinking until the reply. A short tap (under 0.6 s) also works: MOCHI keeps listening until you tap again. Each press edge is one action, with a 300 ms guard against bounces. Pressing while MOCHI speaks interrupts it. Serial shows `BUTTON pressed` / `BUTTON released`.
+4. Press and hold the button while speaking (15 s limit): the eyes switch to listening. Release it to send; the eyes switch to thinking until the reply. A short tap (under 0.6 s) starts a **continuous chat**: MOCHI beeps, listens, answers, then listens again by itself. Tap again at any time (also while it speaks) to stop; it also stops after 30 s without speech. It does not listen while it is speaking. Each press edge is one action, with a 300 ms guard against bounces. Pressing while MOCHI speaks interrupts it. Serial shows `BUTTON pressed` / `BUTTON released`.
 5. Reconnection: Wi-Fi auto-reconnects, and the WebSocket retries every 4 s with heartbeat pings. A missing server hello times out after 10 s. After 4 failed attempts the OTA configuration is fetched again, with backoff from 10 s up to 5 minutes.
 
 This firmware uses only the WebSocket transport. If the OTA response has no `websocket` section, the display shows `NEED WSS V1`. That means the account or service only offered MQTT/UDP; check the device's settings on xiaozhi.me.

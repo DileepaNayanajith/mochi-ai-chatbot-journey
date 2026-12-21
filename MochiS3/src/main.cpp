@@ -38,6 +38,13 @@ int32_t raw[FRAME_SAMPLES];
 int16_t pcm[2880], stereo[5760];
 uint8_t packet[1500];
 bool serialTalk = false, autoTurn = false, wakeOk = false;
+// Continuous chat (tap once): MOCHI listens again after every reply.
+#define CHAT_IDLE_MS 30000 // end the chat when nobody speaks for this long
+bool chat = false;
+uint32_t chatHeardAt = 0;  // last speech heard or reply finished
+uint32_t chatResumeAt = 0; // earliest time to listen again after a reply
+uint32_t replyDueAt = 0;   // speech was sent, reply not started yet
+uint32_t muteUntil = 0;    // drop late replies after a chat was ended
 #define AUTO_TURN_MS 9000 // wake-word turn: give up if the server hears nothing
 bool audioOk = false, ready = false, recording = false, speaking = false, armed = false;
 uint32_t lastEvent = 0, talkStart = 0, wsConnectedAt = 0;
@@ -375,9 +382,13 @@ void mcp(JsonVariant p) {
 
 void endSpeaking() {
   speaking = false;
+  chatHeardAt = millis();
+  chatResumeAt = millis() + 500; // let the speaker ring out first
   faceBase(B_IDLE);
-  setStatus("HOLD TO TALK");
+  setStatus(chat ? "CHAT" : "HOLD TO TALK");
 }
+
+void abortSpeaking();
 
 void eventWS(WStype_t type, uint8_t *data, size_t len) {
   lastEvent = millis();
@@ -399,7 +410,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
                R"("audio_params":{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}})");
     return;
   case WStype_BIN: {
-    if (!ready || !dec || recording)
+    if (!ready || !dec || recording || millis() < muteUntil)
       return;
     int n = opus_decode(dec, data, len, pcm, 2880, 0);
     if (n <= 0)
@@ -450,6 +461,9 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     }
   } else if (t == "stt") {
     Serial.printf("USER: %s\n", (const char *)(d["text"] | ""));
+    if (millis() < muteUntil)
+      return;
+    chatHeardAt = replyDueAt = millis();
     if (autoTurn && recording) { // server VAD finished the wake-word turn
       recording = autoTurn = false;
       setStatus("THINKING");
@@ -460,6 +474,11 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
   } else if (t == "tts") {
     String st = d["state"] | "";
     if (st == "start") {
+      if (millis() < muteUntil) { // chat already ended by the user
+        abortSpeaking();
+        return;
+      }
+      replyDueAt = 0;
       speaking = true;
       recording = armed = false;
       faceBase(B_SPEAKING);
@@ -606,6 +625,7 @@ void listen(bool start, bool autoMode = false) {
   faceBase(start ? B_LISTENING : B_THINKING);
   setStatus(start ? "LISTENING" : "THINKING");
   if (start) {
+    muteUntil = replyDueAt = 0;
     wakePause();
     talkStart = millis();
     opus_encoder_ctl(enc, OPUS_RESET_STATE);
@@ -627,6 +647,32 @@ void abortSpeaking() {
   spkClear();
   speaking = false;
   Serial.println("Barge-in: aborted TTS");
+}
+
+void chatStart() {
+  Serial.println("CHAT started (tap again to stop)");
+  chat = true;
+  serialTalk = false;
+  chatHeardAt = millis();
+  wakePause();
+  playTone(1320, 70, 8000);
+  spkClear();
+  listen(true, true);
+}
+
+void chatStop(const char *why) {
+  Serial.printf("CHAT ended (%s)\n", why);
+  chat = false;
+  if (recording)
+    listen(false);
+  abortSpeaking(); // also cancels a reply that is still being prepared
+  recording = autoTurn = false;
+  replyDueAt = 0;
+  muteUntil = millis() + 4000;
+  playTone(880, 90, 8000);
+  spkClear();
+  faceBase(B_IDLE);
+  setStatus("HOLD TO TALK");
 }
 
 // ---------------------------------------------------------------- serial
@@ -726,7 +772,9 @@ void serialCommand(String v) {
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
-  } else if (v == "send" && recording) {
+  } else if (v == "chat" && ready) // same as a short tap
+    chat ? chatStop("serial") : chatStart();
+  else if (v == "send" && recording) {
     serialTalk = false;
     listen(false);
   }
@@ -925,36 +973,53 @@ void loop() {
   }
   // Button turn logic (one press edge = one action, 300 ms guard):
   //  - press and HOLD (>= 600 ms): talk while held, release to send
-  //  - short TAP (< 600 ms): keeps listening; tap again to send
+  //  - short TAP (< 600 ms): continuous chat; tap again to stop it
   //  - 15 s limit; pressing while MOCHI speaks interrupts it
   static uint32_t turnEndedAt = 0;
-  static bool tapMode = false;
   if (!held)
     armed = true;
   bool press = button.pressedEdge && armed && millis() - turnEndedAt > 300;
+  if (chat) {
+    if (press) {
+      chatStop("button");
+      turnEndedAt = millis();
+      return;
+    }
+    if (recording && millis() - chatHeardAt > CHAT_IDLE_MS) {
+      chatStop("no speech");
+      turnEndedAt = millis();
+      return;
+    }
+    bool waiting = replyDueAt && millis() - replyDueAt < 15000;
+    if (!recording && !speaking) {
+      if (!waiting && int32_t(millis() - chatResumeAt) >= 0)
+        listen(true, true);
+      delay(2);
+      return;
+    }
+  }
   if (speaking) {
     if (press) { // barge-in
       abortSpeaking();
-      tapMode = false;
       listen(true);
     }
     delay(2);
     return;
   }
   if (!recording && press) {
-    tapMode = false;
     listen(true);
     press = false;
   }
-  if (recording && button.releasedEdge && !tapMode && !serialTalk) {
+  if (recording && button.releasedEdge && !autoTurn && !serialTalk) {
     uint32_t heldMs = millis() - talkStart;
     if (heldMs < 600) {
-      tapMode = true;
-      Serial.printf("Short tap (%u ms): still listening, tap again to send\n", (unsigned)heldMs);
+      Serial.printf("Short tap (%u ms)\n", (unsigned)heldMs);
+      chatStart();
+      return;
     }
   }
   bool endTurn = false;
-  if (recording) {
+  if (recording && !chat) { // in a chat the server ends each turn
     if (millis() - talkStart > MAX_TALK_MS) {
       Serial.println("15 s limit reached; sending");
       endTurn = true;
@@ -962,16 +1027,14 @@ void loop() {
       endTurn = press || millis() - talkStart > AUTO_TURN_MS;
       if (endTurn)
         Serial.println("Wake turn ended (button or timeout)");
-    } else if (tapMode)
-      endTurn = press;
-    else if (serialTalk)
+    } else if (serialTalk)
       endTurn = false;
     else
       endTurn = button.releasedEdge;
   }
   if (endTurn) {
     Serial.printf("Turn sent after %u ms\n", (unsigned)(millis() - talkStart));
-    serialTalk = tapMode = autoTurn = false;
+    serialTalk = autoTurn = false;
     listen(false);
     turnEndedAt = millis();
   }
@@ -986,7 +1049,7 @@ void loop() {
       wakePause();
       playTone(1320, 70, 8000); // short "I'm here" blip
       spkClear();
-      tapMode = serialTalk = false;
+      serialTalk = false;
       listen(true, true);
       faceReact(G_SURPRISED, SRC_LOCAL); // eyes pop open, head lifts
     } else {
