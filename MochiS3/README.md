@@ -84,7 +84,7 @@ With a `GEMINI_API_KEY` in `src/secrets.h` ([create one here](https://aistudio.g
 
 - Model: `gemini-4-live`, chosen because its free tier lists no daily request limit (`gemini-live-1` allows 20 requests a day). Override with `#define GEMINI_MODEL` or `GEMINI_VOICE` in `src/secrets.h`.
 - Gemini calls `react` and `look` for eyes and head movement. The button, continuous chat and "Jarvis" use the same controls with both brains.
-- `brain gemini` / `brain xiaozhi` in the serial monitor switches and restarts; the choice is saved.
+- **Switching AI:** tap the button three times quickly (within 1.5 s) to change between Gemini and XiaoZhi. You can also ask by voice, or send `brain gemini` / `brain xiaozhi`. No restart is needed, the choice is saved, and the screen shows `GEMINI READY` or `XIAOZHI READY`. `taps 3` simulates the three taps for testing.
 - After 10 idle minutes it stops reconnecting. Say "Jarvis" or press the button to wake it.
 - On the free tier, Google may use conversations to improve its products.
 - The key is compiled into the firmware image, so do not share a built `.bin`.

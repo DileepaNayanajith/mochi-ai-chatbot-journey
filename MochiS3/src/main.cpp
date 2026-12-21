@@ -3,6 +3,7 @@
 // (ota.md, websocket.md, mcp-protocol.md). This is an independent Arduino
 // client, not the upstream ESP-IDF image.
 #include <Arduino.h>
+#include <driver/gpio.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
@@ -298,6 +299,25 @@ void sendDoc(JsonDocument &d) {
   ws.sendTXT(s);
 }
 
+bool gemini = false;       // active brain: Google Gemini, otherwise XiaoZhi
+uint32_t switchAt = 0;     // when to change brain (0 = no change requested)
+const char *idleText() { return gemini ? "GEMINI READY" : "XIAOZHI READY"; }
+
+static const char SWITCH_DESC[] =
+    "Switch Mochi to its other AI. Call only when the user clearly asks to change or switch the "
+    "AI to XiaoZhi or Gemini. Say a very short goodbye; the change happens right after.";
+static const char *const BRAIN_NAMES[] = {"gemini", "xiaozhi"};
+
+// Voice request: switches once the current reply has finished.
+const char *switchByVoice(const char *to) {
+  if (!strcmp(to, gemini ? "gemini" : "xiaozhi"))
+    return "already using it";
+  if (strcmp(to, "gemini") && strcmp(to, "xiaozhi"))
+    return "unknown AI";
+  switchAt = millis() + 4000;
+  return "ok, switching after this reply";
+}
+
 static const char REACT_DESC[] =
     "Physically express Mochi's feeling with OLED eyes and a smooth head movement. "
     "Call it once, before or while replying, whenever the conversation has emotional "
@@ -366,6 +386,7 @@ void mcp(JsonVariant p) {
     addTool(tools, "self.robot.look",
             LOOK_DESC,
             "direction", dirs, LOOK_COUNT);
+    addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
     const char *v = p["params"]["arguments"]["gesture"] | "";
@@ -381,6 +402,8 @@ void mcp(JsonVariant p) {
       reply("true", false);
     } else
       reply("unknown direction", true);
+  } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
+    reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
   } else {
     q.remove("result");
     q["error"]["code"] = -32601;
@@ -394,7 +417,7 @@ void endSpeaking() {
   chatHeardAt = millis();
   chatResumeAt = millis() + 500; // let the speaker ring out first
   faceBase(B_IDLE);
-  setStatus(chat ? "CHAT" : "HOLD TO TALK");
+  setStatus(chat ? "CHAT" : idleText());
 }
 
 void abortSpeaking();
@@ -461,7 +484,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     Serial.printf("Server hello: session=%s downlink=%d Hz\n", sid.c_str(), rate);
     if (ready)
       wsFailures = 0;
-    setStatus(ready ? "HOLD TO TALK" : "HELLO ERROR");
+    setStatus(ready ? idleText() : "HELLO ERROR");
   } else if (t == "llm") {
     const char *emo = d["emotion"] | "";
     Gesture g;
@@ -627,6 +650,25 @@ struct Button {
 };
 Button button;
 
+// Counts quick taps in an interrupt, so none are missed while the main loop
+// is busy with audio or the network. Three within 1.5 s switch the brain.
+volatile uint32_t tapAt[3] = {0, 0, 0}, tapEdgeAt = 0;
+volatile bool tripleTap = false;
+void IRAM_ATTR onButtonEdge() {
+  uint32_t now = millis();
+  bool settled = now - tapEdgeAt > BUTTON_DEBOUNCE_MS;
+  tapEdgeAt = now;
+  if (!settled || digitalRead(PIN_BUTTON) != LOW)
+    return;
+  tapAt[0] = tapAt[1];
+  tapAt[1] = tapAt[2];
+  tapAt[2] = now;
+  if (tapAt[0] && now - tapAt[0] < 1500) {
+    tripleTap = true;
+    tapAt[0] = tapAt[1] = tapAt[2] = 0;
+  }
+}
+
 // ---------------------------------------------------------------- talk
 void listen(bool start, bool autoMode = false) {
   JsonDocument d;
@@ -700,7 +742,7 @@ void chatStop(const char *why) {
   playTone(880, 90, 8000);
   spkClear();
   faceBase(B_IDLE);
-  setStatus("HOLD TO TALK");
+  setStatus(idleText());
 }
 
 // ---------------------------------------------------------------- serial
@@ -817,14 +859,22 @@ void serialCommand(String v) {
     Serial.printf("WAKETEST %s\n", wakeTest ? "on" : "off");
   }
 #endif
-  else if (v == "brain gemini" || v == "brain xiaozhi") { // saved; restarts
-    Preferences p;
-    p.begin("mochi", false);
-    p.putString("brain", v.substring(6));
-    p.end();
-    Serial.printf("Brain set to %s; rebooting\n", v.substring(6).c_str());
-    delay(200);
-    ESP.restart();
+  else if (v.startsWith("taps ")) { // self-test: fake button taps via the pull resistor
+    xTaskCreate([](void *n) {
+      for (int i = 0; i < (int)(intptr_t)n; i++) {
+        gpio_set_pull_mode((gpio_num_t)PIN_BUTTON, GPIO_PULLDOWN_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        gpio_set_pull_mode((gpio_num_t)PIN_BUTTON, GPIO_PULLUP_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(200));
+      }
+      vTaskDelete(nullptr);
+    }, "taps", 2560, (void *)(intptr_t)constrain(v.substring(5).toInt(), 1, 5), 4, nullptr);
+  }
+  else if (v == "brain gemini" || v == "brain xiaozhi") {
+    if (gemini == (v == "brain gemini"))
+      Serial.printf("Already using %s\n", v.substring(6).c_str());
+    else
+      switchAt = millis();
   }
   else if (v == "reboot")
     ESP.restart();
@@ -851,6 +901,7 @@ void setup() {
   Serial.printf("Reset reason: %d\n", int(esp_reset_reason()));
   printStatus();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_BUTTON), onButtonEdge, CHANGE);
   initFace();
   setStatus("HARDWARE TEST");
   {
@@ -885,10 +936,9 @@ void setup() {
   {
     Preferences p;
     p.begin("mochi", true);
-    gemini = MOCHI_WAKE_WORD && strlen(GEMINI_API_KEY) > 20 && p.getString("brain", "gemini") == "gemini";
+    bool usable = MOCHI_WAKE_WORD && strlen(GEMINI_API_KEY) > 20 && gemBegin();
+    gemini = usable && p.getString("brain", "gemini") == "gemini";
     p.end();
-    if (gemini)
-      gemini = gemBegin();
     Serial.printf("Brain: %s\n", gemini ? "Google Gemini (Sinhala + English)" : "XiaoZhi (English)");
   }
   faceReact(G_HAPPY, SRC_LOCAL);
@@ -931,6 +981,42 @@ void setup() {
   setStatus("WIFI / CLOCK");
 }
 
+// Changes between Gemini and XiaoZhi without a restart; the choice is saved.
+void switchBrain() {
+  switchAt = 0;
+  tripleTap = false;
+  if (!gemini && !gemRing) {
+    Serial.println("Cannot switch: no GEMINI_API_KEY in secrets.h");
+    setStatus("NO GEMINI KEY");
+    playTone(300, 200, 8000);
+    return;
+  }
+  chat = false;
+  if (speaking || recording)
+    chatStop("switching AI");
+  ws.disconnect();
+  ready = recording = speaking = autoTurn = serialTalk = false;
+  replyDueAt = muteUntil = wakePendingAt = 0;
+  gemMute = false;
+  gemini = !gemini;
+  Preferences p;
+  p.begin("mochi", false);
+  p.putString("brain", gemini ? "gemini" : "xiaozhi");
+  p.end();
+  Serial.printf("Brain switched to %s\n", gemini ? "Gemini" : "XiaoZhi");
+  setStatus(gemini ? "GEMINI" : "XIAOZHI");
+  playTone(gemini ? 880 : 1320, 90, 8000); // rising = Gemini, falling = XiaoZhi
+  playTone(gemini ? 1320 : 880, 130, 8000);
+  spkClear();
+  faceReact(G_HAPPY, SRC_LOCAL);
+  if (net == NET_WS || net == NET_ACTIVATE)
+    net = NET_OTA;
+  otaBackoff = 10000;
+  netRetryAt = millis();
+  // The last of the three taps must not start a turn.
+  button.stable = button.lastRaw = digitalRead(PIN_BUTTON) == LOW;
+}
+
 void loop() {
   if (Serial.available())
     serialCommand(Serial.readStringUntil('\n'));
@@ -944,6 +1030,10 @@ void loop() {
   }
   if (button.releasedEdge)
     Serial.println("BUTTON released");
+  if (tripleTap || (switchAt && int32_t(millis() - switchAt) >= 0 && !speaking)) {
+    switchBrain();
+    return;
+  }
 
 #if MOCHI_WAKE_WORD
   if (!ready) { // no Wi-Fi / XiaoZhi yet: react now, listen once connected
@@ -1036,7 +1126,7 @@ void loop() {
     replyDueAt = 0; // nothing was heard or no answer came
     Serial.println("No reply; back to idle");
     faceBase(B_IDLE);
-    setStatus("HOLD TO TALK");
+    setStatus(idleText());
   }
   if (!ready) {
     delay(2);

@@ -26,7 +26,6 @@ static const char GEM_PERSONA[] =
     "Call react once at the start of each reply with the feeling that fits the meaning. "
     "Call look only when asked to look somewhere. Never mention these tools.";
 
-bool gemini = false;            // active brain
 int16_t *gemRing = nullptr;     // single producer (loop), single consumer (task)
 volatile uint32_t gemHead = 0, gemTail = 0;
 volatile bool gemFlush = false; // consumer drops everything buffered
@@ -141,6 +140,7 @@ void gemSetup() {
   };
   add("react", REACT_DESC, "gesture", GESTURE_NAMES, G_COUNT);
   add("look", LOOK_DESC, "direction", LOOK_NAMES, LOOK_COUNT);
+  add("switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
   s["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 900;
   s["inputAudioTranscription"]["languageCodes"].add("si-LK");
   s["inputAudioTranscription"]["languageCodes"].add("en-US");
@@ -174,7 +174,9 @@ void gemTool(JsonVariant call) {
         faceLook(dir);
       else
         result = "unknown direction";
-    } else
+    } else if (name == "switch_ai")
+      result = switchByVoice(c["args"]["ai"] | "");
+    else
       result = "unknown tool";
     auto o = out.add<JsonObject>();
     o["id"] = c["id"];
@@ -213,7 +215,7 @@ void gemMessage(char *s, size_t len) {
     gemTurnDone = true;
     Serial.printf("GEMINI ready: %s, voice %s%s\n", GEMINI_MODEL, GEMINI_VOICE,
                   gemHandle.length() ? " (conversation resumed)" : "");
-    setStatus("HOLD TO TALK");
+    setStatus(idleText());
   }
   if (!d["sessionResumptionUpdate"].isNull() && (d["sessionResumptionUpdate"]["resumable"] | false))
     gemHandle = d["sessionResumptionUpdate"]["newHandle"] | "";
