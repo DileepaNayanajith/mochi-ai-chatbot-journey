@@ -30,7 +30,7 @@ void sfxAsk(Sound s, bool keep = true) {
 }
 
 void sfxLoop() {
-  if (sfxNext == SND_NONE)
+  if (sfxNext == SND_NONE || speaking)
     return;
   if (millis() - sfxNextAt > SFX_KEEP_MS)
     sfxNext = SND_NONE;
@@ -70,7 +70,11 @@ void moodReact(Gesture g, Source src) {
     return;
   last = g;
   lastAt = millis();
-  sfxAsk(gestureSound(g));
+  if (src == SRC_EMOTION && speaking) { // the voice is about to start: do not hold it back
+    sfxNext = gestureSound(g);
+    sfxNextAt = millis();
+  } else
+    sfxAsk(gestureSound(g));
 }
 
 // ---------------------------------------------------------------- temper
@@ -115,13 +119,14 @@ static bool hasAny(const String &t, const char *const *words, int n) {
 }
 
 // Clear insults and kind words, as the speech-to-text writes them. Everything
-// else is left to the AI, which calls the "treated" tool.
+// else is left to Gemini, which calls the "treated" tool (XiaoZhi would answer slower with it).
 void moodWords(const char *text) {
   String t = text;
   t.toLowerCase();
   t.replace("’", "'");
   static const char *const RUDE[] = {"shut up", "stupid robot", "you are stupid", "you're stupid", "bad robot",
                                      "i hate you", "ugly robot", "you are ugly", "you're ugly", "useless robot",
+                                     "stupid mochi", "bad mochi", "you are bad", "you're bad", "you are a bad",
                                      "you are useless", "you're useless", "you are annoying", "you're annoying",
                                      "කට වහ", "මෝඩ රොබෝ", "මෝඩයා"};
   static const char *const KIND[] = {"i'm sorry", "i am sorry", "sorry mochi", "so sorry", "forgive me", "good robot",

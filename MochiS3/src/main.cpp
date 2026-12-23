@@ -437,6 +437,12 @@ static const char REACT_DESC[] =
     "no, neutral otherwise. Stronger feelings, which also make a noise: laughing for something "
     "really funny, crying for something heartbreaking, disgusted for something gross, sulky when "
     "offended. burp, sneeze, hiccup and yawn are jokes: use them when asked, or rarely for fun.";
+// XiaoZhi sends the feeling of every reply by itself (llm emotion events). A tool
+// call makes its server think twice, so it is only for what the events cannot do.
+static const char REACT_DESC_XZ[] =
+    "Act out a feeling or a funny noise. Call it only when the user asks Mochi to act, pretend, nod, shake "
+    "its head, burp, sneeze, hiccup or yawn, or says something gross (disgusted). Never call it for ordinary "
+    "talk: Mochi already shows the feeling of each reply by itself.";
 static const char LOOK_DESC[] =
     "Turn Mochi's head in a direction when the user asks it to look somewhere. "
     "Movement is bounded. The head keeps looking there until another look (use center to return) or gesture, or 60 seconds.";
@@ -487,7 +493,7 @@ void mcp(JsonVariant p) {
     for (int i = 0; i < G_COUNT; i++)
       gestures[i] = GESTURE_NAMES[i];
     addTool(tools, "self.robot.react",
-            REACT_DESC,
+            REACT_DESC_XZ,
             "gesture", gestures, G_COUNT);
     const char *dirs[LOOK_COUNT];
     for (int i = 0; i < LOOK_COUNT; i++)
@@ -498,7 +504,6 @@ void mcp(JsonVariant p) {
     addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
     addVolumeTool(tools, "self.audio_speaker.set_volume", false);
     addNoArgTool(tools, "self.robot.play_game", GAME_DESC, false);
-    addTool(tools, "self.robot.treated", TREATED_DESC, "how", TREATED, 2);
     addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
@@ -517,9 +522,6 @@ void mcp(JsonVariant p) {
       reply("unknown direction", true);
   } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
-  } else if (method == "tools/call" && tool == "self.robot.treated") {
-    String out = moodTool(p["params"]["arguments"]["how"] | "");
-    reply(out.c_str(), out.startsWith("error"));
   } else if (method == "tools/call" && tool == "self.robot.play_game") {
     reply(gameInvite().c_str(), false);
   } else if (method == "tools/call" && tool == "self.audio_speaker.set_volume") {

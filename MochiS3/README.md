@@ -116,16 +116,17 @@ the button stops it mid-song. The bottom right corner of the screen shows the cl
 ## Moods, sulking and funny moments
 
 - **Moods with their own noise and head movement:** angry, sad, crying, disgusted and laughing. The AI picks them from the
-  conversation. A noise plays before the reply, or right after it if MOCHI is already talking, and never while it listens.
+  conversation. A noise never plays while MOCHI listens, and
+  with XiaoZhi it usually comes right after the reply, so it does not delay the voice.
   The noises are synthesized (`src/sounds.h`) and follow the voice volume.
 - **Sulking:** annoy MOCHI twice within 2 minutes and it turns its head away and sulks. Annoying means being rude to it, or
   pressing the button 5 times within 10 s. Say something kind or sorry to cheer it up; if it was annoyed again while
   sulking, it needs one more kind act each time (at most 3). Left alone, it calms down after 3 minutes. It still answers,
-  shows reminders and plays while sulking. The AI reports rude or kind treatment with a tool, and a short list of clear
-  phrases in `src/fun.h` works even if it does not.
+  shows reminders and plays while sulking. A short list of clear phrases in `src/fun.h` decides what is rude or kind;
+  Gemini can also report it with a tool. XiaoZhi has no such tool, because each tool call makes its reply slower.
 - **Funny moments:** burp, sneeze, hiccup and yawn. Ask for one, or wait: after about every second conversation MOCHI does
   one by itself, 1.5 to 4 minutes later, only between 08:00 and 21:00.
-- Tools: `self.robot.treated` (XiaoZhi); `treated` (Gemini).
+- Tool: `treated` (Gemini).
 - `trace` prints every XiaoZhi message, and `ask <short text>` sends a typed question (XiaoZhi only).
 - Serial test: `crying`, `laughing`, `disgusted`, `burp`, ... (any gesture name), `rude`, `kind`.
 - Logic tests: `c++ -std=c++11 tests/play.cpp -o /tmp/play-test && /tmp/play-test`, and the same for `tests/sounds.cpp`
