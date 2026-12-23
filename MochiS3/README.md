@@ -103,13 +103,14 @@ Ask by voice, with either AI:
 
 When something is due MOCHI rings, moves and shows it on the screen. Gemini also says it, in the language it was saved in.
 XiaoZhi's server does not accept text to speak, so there the alert is the ring and the screen only. Press the button to stop
-an alert. The bottom right corner of the screen shows the clock, or the time left.
+an alert. A birthday plays the whole Happy Birthday tune first (about 10 s), then only its first line on the later rings;
+the button stops it mid-song. The bottom right corner of the screen shows the clock, or the time left.
 
 - Up to 20 items, kept in flash through restarts. MOCHI must be on, and needs Wi-Fi once after power-on to set its clock.
 - Reminders missed while off are still announced up to 12 hours late; countdowns up to 10 minutes.
 - The screen font has no Sinhala letters, so Sinhala text is spoken (Gemini) but not shown.
 - The time zone is Sri Lanka (`TZ_OFFSET_MIN` in `src/planner.h`).
-- Serial test: `tool start_countdown {"seconds":10}`, `tool list_plans`, `tool cancel_plan {"id":1}`.
+- Serial test: `song` (the birthday tune), `tool start_countdown {"seconds":10}`, `tool list_plans`, `tool cancel_plan {"id":1}`.
 - Date logic test: `c++ -std=c++11 tests/planner.cpp -o /tmp/planner-test && /tmp/planner-test`
 
 ## Startup self-test (serial monitor, 115200)

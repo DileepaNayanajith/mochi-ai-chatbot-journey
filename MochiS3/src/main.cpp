@@ -874,6 +874,9 @@ void printStatus() {
                 WiFi.RSSI(), int(net), ready, servoArmed ? "armed" : "disarmed");
 }
 
+#define BDAY_NOTES 25
+bool playBirthday(int notes);
+
 void serialCommand(String v) {
   v.trim();
   v.toLowerCase();
@@ -959,7 +962,9 @@ void serialCommand(String v) {
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
-  } else if (v == "game")
+  } else if (v == "song") // test the birthday tune
+    playBirthday(BDAY_NOTES), spkClear();
+  else if (v == "game")
     Serial.printf("GAME %s\n", gameInvite().c_str());
   else if (v == "chat" && ready) // same as a short tap
     chat ? chatStop("serial") : chatStart();
@@ -1142,6 +1147,31 @@ void alertSpeak() {
 
 #include "game.h"
 
+// Happy Birthday (traditional), 3/4 time: {Hz, sixteenths}. 0 Hz = rest.
+static const int16_t BDAY_SONG[][2] = {
+    {392, 3}, {392, 1}, {440, 4}, {392, 4}, {523, 4}, {494, 8},             // happy birthday to you
+    {392, 3}, {392, 1}, {440, 4}, {392, 4}, {587, 4}, {523, 8},             // happy birthday to you
+    {392, 3}, {392, 1}, {784, 4}, {659, 4}, {523, 4}, {494, 4}, {440, 8},   // happy birthday dear ...
+    {698, 3}, {698, 1}, {659, 4}, {523, 4}, {587, 4}, {523, 10}};           // happy birthday to you
+#define BDAY_SIXTEENTH_MS 100
+#define BDAY_LINE1 6
+static_assert(sizeof(BDAY_SONG) / sizeof(BDAY_SONG[0]) == BDAY_NOTES, "song length"); // notes in the first line, used for the reminder rings after the first
+
+// Plays the tune note by note; a button press stops it. Returns false if stopped.
+bool playBirthday(int notes) {
+  for (int i = 0; i < notes; i++) {
+    int ms = BDAY_SONG[i][1] * BDAY_SIXTEENTH_MS;
+    playTone(BDAY_SONG[i][0] ? BDAY_SONG[i][0] : 1000, ms - 25, BDAY_SONG[i][0] ? 9000 : 0);
+    playTone(1000, 25, 0); // short gap so repeated notes are heard as two
+    button.update();
+    if (button.pressedEdge) {
+      spkClear();
+      return false;
+    }
+  }
+  return true;
+}
+
 // Returns true while the button press belongs to the alert.
 bool alertLoop() {
   uint32_t now = utcNow();
@@ -1211,12 +1241,18 @@ bool alertLoop() {
   alertNow.rings++;
   wakePause();
   faceReact(alertNow.plan.type == PLAN_BIRTHDAY ? G_LOVE : G_EXCITED, SRC_LOCAL);
-  static const int TIMER_N[] = {1568, 0, 1568, 0, 1568, 0}, REM_N[] = {784, 988, 1175, 1568},
-                   BDAY_N[] = {784, 784, 880, 784, 1047, 988}; // simple chimes
-  const int *notes = timer ? TIMER_N : alertNow.plan.type == PLAN_BIRTHDAY ? BDAY_N : REM_N;
-  int count = timer || alertNow.plan.type == PLAN_BIRTHDAY ? 6 : 4;
-  for (int i = 0; i < count; i++)
-    playTone(notes[i] ? notes[i] : 1000, timer ? 90 : 160, notes[i] ? 9000 : 0);
+  if (alertNow.plan.type == PLAN_BIRTHDAY) { // the whole song first, then its first line
+    int n = alertNow.rings == 1 ? BDAY_NOTES : BDAY_LINE1;
+    if (!playBirthday(n)) {
+      alertEnd("button");
+      return true;
+    }
+  } else {
+    static const int TIMER_N[] = {1568, 0, 1568, 0, 1568, 0}, REM_N[] = {784, 988, 1175, 1568};
+    const int *notes = timer ? TIMER_N : REM_N;
+    for (int i = 0; i < (timer ? 6 : 4); i++)
+      playTone(notes[i] ? notes[i] : 1000, timer ? 90 : 160, notes[i] ? 9000 : 0);
+  }
   spkClear();
   alertNow.nextAt = millis() + (timer ? 1500 : alertNow.spoken || !gemini ? 15000 : 6000);
   return false;
