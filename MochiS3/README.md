@@ -113,6 +113,27 @@ the button stops it mid-song. The bottom right corner of the screen shows the cl
 - Serial test: `song` (the birthday tune), `tool start_countdown {"seconds":10}`, `tool list_plans`, `tool cancel_plan {"id":1}`.
 - Date logic test: `c++ -std=c++11 tests/planner.cpp -o /tmp/planner-test && /tmp/planner-test`
 
+## Moods, sulking, "left or right?" and funny moments
+
+- **Moods with their own noise and head movement:** angry, sad, crying, disgusted and laughing. The AI picks them from the
+  conversation. A noise plays before the reply, or right after it if MOCHI is already talking, and never while it listens.
+  The noises are synthesized (`src/sounds.h`) and follow the voice volume.
+- **Sulking:** annoy MOCHI twice within 2 minutes and it turns its head away and sulks. Annoying means being rude to it, or
+  pressing the button 5 times within 10 s. Say something kind or sorry to cheer it up; if it was annoyed again while
+  sulking, it needs one more kind act each time (at most 3). Left alone, it calms down after 3 minutes. It still answers,
+  shows reminders and plays while sulking. The AI reports rude or kind treatment with a tool, and a short list of clear
+  phrases in `src/fun.h` works even if it does not.
+- **"Left or right?" game:** say "let's play left or right". MOCHI shows a picture in its eyes, hides it behind one eye,
+  and you guess which: say "left" or "right", or tap the button once for left and twice for right (your own left and right,
+  facing MOCHI). Five rounds. Holding the button still talks to MOCHI. After 45 s without an answer the game ends.
+- **Funny moments:** burp, sneeze, hiccup and yawn. Ask for one, or wait: after about every second conversation MOCHI does
+  one by itself, 1.5 to 4 minutes later, only between 08:00 and 21:00.
+- Tools: `self.robot.treated`, `self.robot.guess_game` (XiaoZhi); `treated`, `guess_game` (Gemini).
+- Serial test: `crying`, `laughing`, `disgusted`, `burp`, ... (any gesture name), `rude`, `kind`, `guess`, `guess left`,
+  `guess right`, `guess stop`.
+- Logic tests: `c++ -std=c++11 tests/play.cpp -o /tmp/play-test && /tmp/play-test`, and the same for `tests/sounds.cpp`
+  (give it a folder to also write the noises as .wav files).
+
 ## Startup self-test (serial monitor, 115200)
 
 On every boot the firmware prints:
@@ -149,7 +170,7 @@ The AI decides the reactions; there is no keyword matching. There are two inputs
 
 - **`llm` emotion events** that the XiaoZhi server sends with each reply (for example `happy`, `sad`, `laughing`, `crying`, `loving`, `shocked`, `thinking`, `confused`, `sleepy`). They are mapped to gestures in `src/motion.h`.
 - **MCP tool calls.** The device advertises these tools to the cloud LLM:
-  - `self.robot.react(gesture)`, where gesture is one of: neutral, happy, excited, sad, angry, surprised, curious, confused, thinking, listening, speaking, sleepy, love, nod, shake.
+  - `self.robot.react(gesture)`, where gesture is one of: neutral, happy, excited, sad, angry, surprised, curious, confused, thinking, listening, speaking, sleepy, love, nod, shake, crying, laughing, disgusted, sulky, burp, sneeze, hiccup, yawn.
   - `self.robot.look(direction)`, where direction is left, right, up, down, center, up_left, up_right, down_left or down_right. The movement is bounded. The head keeps looking that way until another look command (say "look center" / "look straight"), a new gesture, or 60 s.
 
 Each reaction (pose, eyes and any look direction) is held while MOCHI speaks, with a gentle talking bob, and lingers 1.5 s after speech ends; a new button press clears it. If an emotion event arrives within 3 s of an MCP gesture, it changes only the eyes, so a deliberate nod or shake is not cancelled. The conversation states drive the base animation automatically: listening while you hold the button, thinking after release, speaking during TTS, and idle with occasional small glances. After 5 idle minutes MOCHI gets sleepy.
@@ -168,12 +189,15 @@ Things to try: "I passed my exam!" (excited/happy plus a congratulation), "I had
 | `src/motion.h` | Pure gesture keyframes, easing, limits, emotion mapping (host-tested) |
 | `src/face.h` | OLED eyes and PCA9685 servo task, I2C scan, servo arming |
 | `src/main.cpp` | Audio self-test, XiaoZhi OTA/activation/WebSocket/MCP, push-to-talk, wake-word turns |
+| `src/play.h`, `src/fun.h` | Temper and "left or right?" rules (host-tested), and their connection to the robot |
+| `src/sounds.h`, `src/sfx.h` | Synthesized noises (host-tested) and the task that plays them |
+| `src/pictures.h` | Pictures for the "left or right?" game |
 | `src/audio.h` | I2S mic/speaker wrapper (legacy driver on Arduino 2, i2s_std on Arduino 3+) |
 | `src/wakeword.h` | esp-sr WakeNet "Jarvis" detector |
 | `partitions_ww.csv`, `tools/flash_wakeword_model.sh` | Flash layout and model flasher for the wake-word build |
 | `src/gemini.h`, `tools/patch_websockets.py` | Gemini Live client and the library patch it needs |
 | `src/roots.h` | Public CA certificates for TLS |
-| `tests/motion.cpp` | Host unit tests for gestures |
+| `tests/motion.cpp` | Host unit tests for gestures (`play.cpp`, `sounds.cpp`, `planner.cpp` for the rest) |
 
 ## Known limits
 

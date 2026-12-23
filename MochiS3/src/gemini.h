@@ -27,6 +27,8 @@ static const char GEM_PERSONA[] =
     "Call look only when asked to look somewhere. Never mention these tools by name. "
     "You can set reminders, countdowns and birthdays with your tools: always call the tool, never "
     "just promise, and confirm what the result says. For the time or date call get_time. "
+    "You have feelings: call treated when the person is rude or kind to you, and speak in the mood it returns. "
+    "For the left or right guessing game call guess_game. "
     "A message starting with [Mochi event] comes from your own alarm clock or a phone game, not from the person.";
 
 int16_t *gemRing = nullptr;     // single producer (loop), single consumer (task)
@@ -48,6 +50,10 @@ void gemPlayTask(void *) {
     if (gemFlush) {
       gemTail = gemHead;
       gemFlush = playing = false;
+    }
+    if (sfxBusy) { // a noise at the start of the reply finishes first
+      vTaskDelay(pdMS_TO_TICKS(5));
+      continue;
     }
     uint32_t have = gemBuffered();
     if (!playing && (have > GEM_RATE / 4 || (have && gemTurnDone)))
@@ -146,6 +152,8 @@ void gemSetup() {
   add("switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
   addVolumeTool(f, "set_volume", true);
   addNoArgTool(f, "play_game", GAME_DESC, true);
+  add("treated", TREATED_DESC, "how", TREATED, 2);
+  add("guess_game", GUESS_DESC, "choice", GUESS_CHOICES, 4);
   addPlanTools(f, true);
   s["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 900;
   s["inputAudioTranscription"]["languageCodes"].add("si-LK");
@@ -169,9 +177,11 @@ void gemTool(JsonVariant call) {
       const char *v = c["args"]["gesture"] | "";
       Serial.printf("TOOL react %s\n", v);
       if (gestureFromName(v, g))
-        faceReact(g, SRC_MCP);
+        moodReact(g, SRC_MCP);
       else
         result = "unknown gesture";
+      if (temper.sulking)
+        result += ". " + moodText();
     } else if (name == "look") {
       const char *v = c["args"]["direction"] | "";
       LookDir dir = lookFromName(v);
@@ -182,7 +192,12 @@ void gemTool(JsonVariant call) {
         result = "unknown direction";
     } else if (name == "switch_ai")
       result = switchByVoice(c["args"]["ai"] | "");
-    else if (name == "play_game")
+    else if (name == "treated")
+      result = moodTool(c["args"]["how"] | "");
+    else if (name == "guess_game") {
+      result = guessTool(c["args"]["choice"] | "");
+      Serial.printf("TOOL guess_game -> %s\n", result.c_str());
+    } else if (name == "play_game")
       result = gameInvite();
     else if (name == "set_volume")
       result = setVolume(c["args"]);

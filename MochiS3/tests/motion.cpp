@@ -11,8 +11,8 @@ int main() {
     assert(gestureFromName(GESTURE_NAMES[i], g) && g == i);
   }
   // Official XiaoZhi emotions map to sensible gestures.
-  assert(gestureFromName("laughing", g) && g == G_EXCITED);
-  assert(gestureFromName("crying", g) && g == G_SAD);
+  assert(gestureFromName("laughing", g) && g == G_LAUGHING);
+  assert(gestureFromName("crying", g) && g == G_CRYING);
   assert(gestureFromName("loving", g) && g == G_LOVE);
   assert(gestureFromName("shocked", g) && g == G_SURPRISED);
   assert(!gestureFromName("garbage", g) && g == G_NEUTRAL);

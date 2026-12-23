@@ -136,7 +136,7 @@ static void writeServos() {
 
 // ---------------------------------------------------------------- eyes
 static void eyeBox(int x, int y, int w, int h) {
-  if (h < 3) {
+  if (h < 4) { // too thin for rounded corners
     oled.drawBox(x - w / 2, y - 1, w, 3);
     return;
   }
@@ -154,11 +154,28 @@ static void arcEye(int x, int y, int r) {
     oled.drawCircle(x, y, r - i, U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_UPPER_LEFT);
 }
 
+#include "pictures.h"
+
+// Squeezed-shut eye, like > on the left and < on the right.
+static void squeezeEye(int x, int y, int inner) {
+  for (int i = 0; i < 4; i++) {
+    oled.drawLine(x - 10 * inner, y - 9 + i, x + 9 * inner, y - 1 + i);
+    oled.drawLine(x - 10 * inner, y + 7 + i, x + 9 * inner, y - 1 + i);
+  }
+}
+
+static void wavyMouth(int x, int y, int half, int amp, float phase) {
+  for (int i = -half; i < half; i++) {
+    int h = int(amp * sinf(i * 0.6f + phase));
+    oled.drawBox(x + i, y + h, 1, 2);
+  }
+}
+
 static bool speakingNow = false;
 static void drawEyes(Gesture e, uint32_t now, uint32_t age, int dx, int dy) {
   const int L = 38 + dx, R = 90 + dx, Y = 26 + dy;
   bool blink = (now % 4200) < 130 && e != G_SLEEPY && e != G_HAPPY && e != G_EXCITED &&
-               e != G_LOVE;
+               e != G_LOVE && e != G_LAUGHING && e != G_CRYING && e < G_BURP;
   for (int side = 0; side < 2; side++) {
     int x = side ? R : L;
     int inner = side ? -1 : 1; // direction toward the nose
@@ -219,6 +236,60 @@ static void drawEyes(Gesture e, uint32_t now, uint32_t age, int dx, int dy) {
     case G_LOVE:
       heart(x, Y - 4, 7 + ((age / 400) % 2));
       break;
+    case G_LAUGHING:
+      squeezeEye(x, Y + ((age / 110) % 2 ? -2 : 1), inner);
+      break;
+    case G_CRYING: {
+      eyeBox(x, Y - 9, 24, 18);
+      oled.setDrawColor(0);
+      oled.drawTriangle(x - 13 * inner, Y - 19, x + 13 * inner, Y - 19, x - 13 * inner, Y - 6);
+      oled.setDrawColor(1);
+      for (int i = 0; i < 2; i++) { // tears run down one after another
+        int fall = (age / 40 + i * 10 + side * 5) % 20;
+        int ty = Y + 6 + fall;
+        if (ty < 51) {
+          oled.drawDisc(x - 4 * inner, ty, 2);
+          oled.drawLine(x - 4 * inner, ty - 4, x - 4 * inner, ty);
+        }
+      }
+      break;
+    }
+    case G_DISGUSTED: // one eye nearly shut, the other squinting
+      eyeBox(x, Y + 2, 26, side ? 6 : 13);
+      for (int i = 0; i < 3; i++)
+        oled.drawLine(x - 13 * inner, Y - 12 + i, x + 12 * inner, Y - 7 + i);
+      break;
+    case G_SULKY: // flat heavy lids, looking away
+      oled.drawRBox(x - 13, Y - 4, 26, 16, 5);
+      oled.drawBox(x - 13, Y - 4, 26, 5);
+      oled.setDrawColor(0);
+      oled.drawDisc(x - 6, Y + 5, 3);
+      oled.setDrawColor(1);
+      break;
+    case G_BURP:
+      if (age < 350)
+        squeezeEye(x, Y, inner);
+      else if (age < 1100)
+        eyeBox(x, Y - 4, 22, 26);
+      else
+        arcEye(x, Y + 6, 13); // very pleased
+      break;
+    case G_SNEEZE:
+      if (age < 750)
+        eyeBox(x, Y - 4, 26, 12 - int(age / 95)); // ah ... ah ...
+      else if (age < 1300)
+        squeezeEye(x, Y, inner);
+      else
+        eyeBox(x, Y, 24, side ? 16 : 24);
+      break;
+    case G_HICCUP: {
+      bool hic = age < 260 || (age >= 800 && age < 1060);
+      eyeBox(x, Y - (hic ? 2 : 0), hic ? 26 : 24, hic ? 32 : 26);
+      break;
+    }
+    case G_YAWN:
+      eyeBox(x, Y - 4, 26, age < 500 ? 18 - int(age / 40) : age < 1700 ? 3 : 10);
+      break;
     case G_SHAKE:
     case G_SPEAKING:
     case G_NEUTRAL:
@@ -237,6 +308,53 @@ static void drawEyes(Gesture e, uint32_t now, uint32_t age, int dx, int dy) {
   }
   if (e == G_SLEEPY)
     oled.drawStr(110 + ((now / 600) % 2) * 3, 12, "z");
+  if (e == G_ANGRY) { // comic "vein" mark
+    oled.drawLine(110, 3, 113, 8);
+    oled.drawLine(117, 3, 114, 8);
+    oled.drawLine(110, 15, 113, 10);
+    oled.drawLine(117, 15, 114, 10);
+  }
+  if (!speakingNow) { // while speaking, the talking mouth is drawn instead
+    if (e == G_LAUGHING) {
+      int h = (age / 110) % 2 ? 10 : 7;
+      oled.drawRBox(53 + dx, 40, 22, h, 3);
+      oled.drawBox(53 + dx, 40, 22, 3);
+    } else if (e == G_CRYING)
+      wavyMouth(64 + dx, 47, 10, 2, now / 90.0f);
+    else if (e == G_DISGUSTED) {
+      wavyMouth(64 + dx, 42, 13, 2, 0);
+      oled.drawRBox(66 + dx, 43, 9, 9, 3); // tongue out
+      oled.setDrawColor(0);
+      oled.drawLine(70 + dx, 44, 70 + dx, 48);
+      oled.setDrawColor(1);
+    } else if (e == G_SULKY) // pout
+      for (int i = 0; i < 2; i++)
+        oled.drawCircle(64 + dx, 50 + i, 8, U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_UPPER_LEFT);
+    else if (e == G_BURP && age >= 350 && age < 1100) {
+      oled.drawDisc(64 + dx, 43, 6 + int(age / 90) % 3);
+      oled.setDrawColor(0);
+      oled.drawDisc(64 + dx, 43, 4);
+      oled.setDrawColor(1);
+      oled.drawStr(76 + dx, 52, "BURP!");
+    } else if (e == G_SNEEZE && age < 1300) {
+      if (age < 750)
+        oled.drawCircle(64 + dx, 44, 2 + int(age / 250));
+      else {
+        oled.drawDisc(64 + dx, 42, 5);
+        for (int i = -3; i <= 3; i++) { // spray
+          int d = 6 + int(age - 750) / 25;
+          oled.drawDisc(64 + dx + i * d / 3, min(51, 44 + d / 2 - abs(i)), 1);
+        }
+        oled.drawStr(2, 9, "ACHOO!");
+      }
+    } else if (e == G_HICCUP && (age < 260 || (age >= 800 && age < 1060))) {
+      oled.drawDisc(64 + dx, 46, 3);
+      oled.drawStr(74 + dx, 52, "hic!");
+    } else if (e == G_YAWN && age < 2100) {
+      int h = age < 700 ? int(age / 50) : age < 1500 ? 14 : max(2, 14 - int(age - 1500) / 50);
+      oled.drawFilledEllipse(64 + dx, 40, 7, max(1, h * 3 / 4));
+    }
+  }
   if (e == G_SPEAKING || speakingNow) {
     int h = 2 + ((now / 110) * 7919 % 6);
     oled.drawRBox(56, 47 - h / 2, 16, h, h > 3 ? 2 : 0);
@@ -322,6 +440,66 @@ static void drawGame(uint8_t mode, const char *board, const char *l1, const char
   oled.setFont(u8g2_font_5x7_tf);
 }
 
+// "Left or right?" screen (set by fun.h). The eyes are white, pictures are cut out.
+struct GuessView {
+  uint8_t phase = 0, picture = 0, side = 0, picked = 0, round = 0, score = 0;
+};
+static GuessView guessView; // guarded by faceMux
+static uint32_t guessAt = 0;
+
+static void drawGuess(const GuessView &g, uint32_t age) {
+  char line[24];
+  if (g.phase == 6) { // final score
+    oled.drawRFrame(0, 0, 128, 53, 4);
+    oled.setFont(u8g2_font_7x14B_tf);
+    drawCentered(g.score >= 4 ? "AMAZING!" : g.score >= 2 ? "GOOD GAME!" : "HE HE, I WIN!", 20);
+    oled.setFont(u8g2_font_6x10_tf);
+    snprintf(line, sizeof(line), "You got %d of %d", g.score, g.round);
+    drawCentered(line, 40);
+    oled.setFont(u8g2_font_5x7_tf);
+    return;
+  }
+  for (int side = 0; side < 2; side++) {
+    int x = side ? 95 : 33, y = 30, h = 34;
+    if (g.phase == 2) // shuffling: the eyes wink in turn
+      h = ((age / 220) % 2 == uint32_t(side)) ? 5 : 26;
+    oled.drawRBox(x - 23, y - h / 2, 46, h, h > 12 ? 8 : 2);
+    if (g.phase == 1)
+      drawPicture(g.picture, x, y, 0);
+    else if (g.phase == 3) {
+      oled.setDrawColor(0);
+      oled.setFont(u8g2_font_logisoso22_tr);
+      oled.drawStr(x - 6, y + 11, "?");
+      oled.setFont(u8g2_font_5x7_tf);
+      oled.setDrawColor(1);
+    } else if (g.phase == 4) {
+      if (side == g.side)
+        drawPicture(g.picture, x, y, 0);
+      else { // nothing here
+        oled.setDrawColor(0);
+        for (int i = 0; i < 3; i++) {
+          oled.drawLine(x - 7, y - 7 + i, x + 7, y + 6 + i);
+          oled.drawLine(x - 7, y + 6 + i, x + 7, y - 7 + i);
+        }
+        oled.setDrawColor(1);
+      }
+    }
+  }
+  if (g.phase == 1)
+    snprintf(line, sizeof(line), "%d/5 FIND THE %s", g.round, PICTURE_NAMES[g.picture % PICTURES]);
+  else if (g.phase == 4)
+    strlcpy(line, g.picked == g.side ? "YES! YOU FOUND IT" : "NOPE! WRONG EYE", sizeof(line));
+  else
+    strlcpy(line, g.phase == 3 ? "LEFT  or  RIGHT ?" : "HIDING...", sizeof(line));
+  oled.setFont(u8g2_font_6x10_tf);
+  drawCentered(line, 9);
+  oled.setFont(u8g2_font_5x7_tf);
+  if (g.phase == 3) {
+    oled.drawStr(33 - 12, 55, "1 tap");
+    oled.drawStr(95 - 15, 55, "2 taps");
+  }
+}
+
 static void formatLeft(uint32_t left, char *b, size_t n) {
   if (left >= 3600)
     snprintf(b, n, "%u:%02u:%02u", unsigned(left / 3600), unsigned(left / 60 % 60), unsigned(left % 60));
@@ -330,7 +508,10 @@ static void formatLeft(uint32_t left, char *b, size_t n) {
 }
 
 // ---------------------------------------------------------------- task
+static volatile bool sulking = false; // set by faceSulk()
 static Gesture baseGesture(Base b) {
+  if (sulking && (b == B_IDLE || b == B_SPEAKING))
+    return G_SULKY;
   switch (b) {
   case B_LISTENING:
     return G_LISTENING;
@@ -417,7 +598,7 @@ static void faceTask(void *) {
       }
     } else {
       target = gesturePose(baseGesture(s.base), now - s.baseStart);
-      if (s.base == B_IDLE) {
+      if (s.base == B_IDLE && !sulking) {
         if (int32_t(now - nextGlance) >= 0) {
           glance = {int(esp_random() % 21) - 10, int(esp_random() % 9) - 4};
           glanceEnd = now + 1800;
@@ -429,6 +610,8 @@ static void faceTask(void *) {
     }
     target = clampPose(target);
     int step = clampi(int(dt * MAX_STEP_PER_20MS / 20), 1, 3 * MAX_STEP_PER_20MS);
+    if (sulking && !servoTestActive && !s.lookActive && !s.gestureActive)
+      step = min(step, 3); // turns away slowly
     int np = approach(servoPos[0], target.pan, step);
     int nt = approach(servoPos[1], target.tilt, step);
     bool armed = servoArmed && hasPwm;
@@ -503,10 +686,17 @@ static void faceTask(void *) {
       strlcpy(g1, gameL1, sizeof(g1));
       strlcpy(g2, gameL2, sizeof(g2));
       portEXIT_CRITICAL(&faceMux);
+      GuessView gv;
+      portENTER_CRITICAL(&faceMux);
+      gv = guessView;
+      uint32_t gAge = now - guessAt;
+      portEXIT_CRITICAL(&faceMux);
       // A game shows over the eyes, but lets the reaction eyes through for a moment.
       bool gameEyes = s.eyesActive && now - s.eyesStart < 1200 && gm != 3;
       if (s.code[0])
         drawCode(s.code);
+      else if (gv.phase && !title[0])
+        drawGuess(gv, gAge);
       else if (gm && !title[0] && !gameEyes && s.base == B_IDLE)
         drawGame(gm, gb, g1, g2);
       else if (title[0] && (now / 2000) % 2 == 0)
@@ -669,6 +859,22 @@ void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
   strlcpy(gameL2, l2 ? l2 : "", sizeof(gameL2));
   gameMode = mode;
   faceSt.lastActivity = millis();
+  portEXIT_CRITICAL(&faceMux);
+}
+
+void faceGuess(const GuessView &v) {
+  portENTER_CRITICAL(&faceMux);
+  guessView = v;
+  guessAt = faceSt.lastActivity = millis();
+  portEXIT_CRITICAL(&faceMux);
+}
+
+// Sulking: idle and speaking use the sulky eyes, with the head turned away.
+void faceSulk(bool on) {
+  portENTER_CRITICAL(&faceMux);
+  if (sulking != on)
+    faceSt.baseStart = millis();
+  sulking = on;
   portEXIT_CRITICAL(&faceMux);
 }
 

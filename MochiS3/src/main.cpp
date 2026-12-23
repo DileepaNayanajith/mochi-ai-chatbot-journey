@@ -81,7 +81,9 @@ bool saysBye(const char *text) {
 }
 
 // Called with what the person said (XiaoZhi stt, Gemini input transcription).
+void moodWords(const char *text);
 void noteUserText(const char *text) {
+  moodWords(text);
   if (!chat || byeAsked || !saysBye(text))
     return;
   byeAsked = true;
@@ -183,6 +185,8 @@ inline int16_t speakerSample(int16_t in) {
   return int16_t(x);
 }
 
+#include "sfx.h"
+
 // Voice volume control: people say 0-100 (100 = loudest = 300 %, 40 = the old default).
 static const char VOLUME_DESC[] =
     "Set Mochi's speaker volume on a 0-100 scale (100 is the loudest). Use 'volume' when the user "
@@ -226,6 +230,7 @@ void addVolumeTool(JsonArray tools, const char *name, bool forGemini) {
 }
 
 void playTone(int hz, int ms, int amp) {
+  sfxStop();
   const int chunk = 240;
   int16_t buf[chunk * 2];
   int total = spkRate * ms / 1000;
@@ -403,9 +408,11 @@ const char *switchByVoice(const char *to) {
   return "ok, switching after this reply";
 }
 
+#include "fun.h"
+
 static const char GAME_DESC[] =
     "Start a game on the person's phone: rock-paper-scissors or tic-tac-toe, played over Wi-Fi. "
-    "Call when the person wants to play a game with you. Then tell them the address it returns.";
+    "Call when the person wants to play a game with you (not for the 'left or right' guessing game). Then tell them the address it returns.";
 String gameInvite();
 
 void addNoArgTool(JsonArray tools, const char *name, const char *desc, bool forGemini) {
@@ -427,7 +434,9 @@ static const char REACT_DESC[] =
     "for unexpected news, curious for interesting questions, confused when unclear, "
     "thinking while reasoning, love for affection or thanks, sleepy when tired or "
     "saying good night, nod when you agree or say yes, shake when you disagree or say "
-    "no, neutral otherwise.";
+    "no, neutral otherwise. Stronger feelings, which also make a noise: laughing for something "
+    "really funny, crying for something heartbreaking, disgusted for something gross, sulky when "
+    "offended. burp, sneeze, hiccup and yawn are jokes: use them when asked, or rarely for fun.";
 static const char LOOK_DESC[] =
     "Turn Mochi's head in a direction when the user asks it to look somewhere. "
     "Movement is bounded. The head keeps looking there until another look (use center to return) or gesture, or 60 seconds.";
@@ -489,13 +498,15 @@ void mcp(JsonVariant p) {
     addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
     addVolumeTool(tools, "self.audio_speaker.set_volume", false);
     addNoArgTool(tools, "self.robot.play_game", GAME_DESC, false);
+    addTool(tools, "self.robot.treated", TREATED_DESC, "how", TREATED, 2);
+    addTool(tools, "self.robot.guess_game", GUESS_DESC, "choice", GUESS_CHOICES, 4);
     addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
     const char *v = p["params"]["arguments"]["gesture"] | "";
     if (gestureFromName(v, g)) {
-      faceReact(g, SRC_MCP);
-      reply("true", false);
+      moodReact(g, SRC_MCP);
+      reply(temper.sulking ? ("true. " + moodText()).c_str() : "true", false);
     } else
       reply("unknown gesture", true);
   } else if (method == "tools/call" && tool == "self.robot.look") {
@@ -507,6 +518,13 @@ void mcp(JsonVariant p) {
       reply("unknown direction", true);
   } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
+  } else if (method == "tools/call" && tool == "self.robot.treated") {
+    String out = moodTool(p["params"]["arguments"]["how"] | "");
+    reply(out.c_str(), out.startsWith("error"));
+  } else if (method == "tools/call" && tool == "self.robot.guess_game") {
+    String out = guessTool(p["params"]["arguments"]["choice"] | "");
+    Serial.printf("TOOL guess_game -> %s\n", out.c_str());
+    reply(out.c_str(), out.startsWith("error"));
   } else if (method == "tools/call" && tool == "self.robot.play_game") {
     reply(gameInvite().c_str(), false);
   } else if (method == "tools/call" && tool == "self.audio_speaker.set_volume") {
@@ -524,7 +542,7 @@ void mcp(JsonVariant p) {
 }
 
 void endSpeaking() {
-  speaking = false;
+  speaking = replySound = false;
   chatHeardAt = millis();
   chatResumeAt = millis() + 500; // let the speaker ring out first
   faceBase(B_IDLE);
@@ -564,6 +582,8 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
       speechPeak = max(speechPeak, abs(int(pcm[i])));
       stereo[2 * i] = stereo[2 * i + 1] = speakerSample(pcm[i]);
     }
+    replySound = true;
+    sfxWait(); // a noise at the start of the reply finishes first
     spkWrite(stereo, n * 4, 200);
     return;
   }
@@ -589,6 +609,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     int err;
     dec = opus_decoder_create(rate, 1, &err);
     sid = d["session_id"] | "";
+    sfxStop();
     if (rate != spkRate && spkSetRate(rate))
       spkRate = rate;
     ready = dec && spkRate == rate;
@@ -602,7 +623,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     if (*emo) {
       bool known = gestureFromName(emo, g);
       Serial.printf("EMOTION %s%s\n", emo, known ? "" : " (unmapped -> neutral)");
-      faceReact(g, SRC_EMOTION);
+      moodReact(g, SRC_EMOTION);
     }
   } else if (t == "stt") {
     Serial.printf("USER: %s\n", (const char *)(d["text"] | ""));
@@ -626,6 +647,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
       }
       replyDueAt = 0;
       speaking = true;
+      replySound = false;
       recording = armed = false;
       faceBase(B_SPEAKING);
       setStatus("SPEAKING");
@@ -782,7 +804,11 @@ void IRAM_ATTR onButtonEdge() {
 }
 
 // ---------------------------------------------------------------- talk
-void listen(bool start, bool autoMode = false) {
+void listen(bool start, bool autoMode) {
+  if (start) {
+    sfxStop(); // the microphone must not hear it
+    turnRude = turnKind = false;
+  }
   JsonDocument d;
   d["type"] = "listen";
   d["session_id"] = sid;
@@ -827,7 +853,7 @@ void abortSpeaking() {
   } else
     sendDoc(d);
   spkClear();
-  speaking = false;
+  speaking = replySound = false;
   Serial.println("Barge-in: aborted TTS");
 }
 
@@ -885,13 +911,20 @@ void serialCommand(String v) {
   Gesture g;
   if (v == "help") {
     Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | chtest | lookdemo | "
-                   "scan | mic | tone | talk | send | status | reboot | forget");
+                   "guess [left|right|stop] | rude | kind | scan | mic | tone | talk | send | status | reboot | forget");
     Serial.print("Gestures:");
     for (auto n : GESTURE_NAMES)
       Serial.printf(" %s", n);
     Serial.println();
   } else if (gestureFromName(v.c_str(), g))
-    faceReact(g, SRC_LOCAL);
+    moodReact(g, SRC_LOCAL);
+  else if (v == "rude" || v == "kind") { // same as the AI's "treated" tool
+    turnRude = turnKind = false;
+    Serial.println(moodTool(v == "rude" ? "badly" : "kindly"));
+  } else if (v == "guess") // the "left or right?" game
+    guessStart();
+  else if (v == "guess left" || v == "guess right" || v == "guess stop")
+    Serial.println(guessTool(v.c_str() + 6));
   else if (v.startsWith("look ")) {
     LookDir d = lookFromName(v.substring(5).c_str());
     if (d == LOOK_BAD)
@@ -1046,6 +1079,7 @@ void setup() {
   if (!audioOk)
     setStatus("I2S ERROR");
   else {
+    sfxBegin();
     startupChime();
     micTest(1000, false);
   }
@@ -1261,7 +1295,13 @@ bool alertLoop() {
 // Changes between Gemini and XiaoZhi without a restart; the choice is saved.
 void switchBrain() {
   switchAt = 0;
-  tripleTap = false;
+  if (tripleTap) { // the third tap is handled here, not in loop()
+    tripleTap = false;
+    if (moodPoke()) {
+      button.stable = button.lastRaw = digitalRead(PIN_BUTTON) == LOW;
+      return;
+    }
+  }
   if (!gemini && !gemRing) {
     Serial.println("Cannot switch: no GEMINI_API_KEY in secrets.h");
     setStatus("NO GEMINI KEY");
@@ -1308,6 +1348,8 @@ void loop() {
   }
   if (button.releasedEdge)
     Serial.println("BUTTON released");
+  if (guess.running())
+    tripleTap = false; // quick answers in the game are not a switch
   if (tripleTap || (switchAt && int32_t(millis() - switchAt) >= 0 && !speaking)) {
     switchBrain();
     return;
@@ -1315,6 +1357,13 @@ void loop() {
 
   if (alertLoop())
     return;
+  moodLoop();
+  if (!alertNow.active && guessLoop(button.pressedEdge, button.releasedEdge))
+    return;
+  if (button.pressedEdge && moodPoke())
+    return;
+  funnyLoop(recording || speaking || chat || replyDueAt || held || alertNow.active || guess.phase != GP_OFF ||
+            gameTouched || countdownEnd > utcNow());
 
 #if MOCHI_WAKE_WORD
   if (!ready) { // no Wi-Fi / XiaoZhi yet: react now, listen once connected
@@ -1446,7 +1495,7 @@ void loop() {
     }
     bool waiting = replyDueAt && millis() - replyDueAt < 15000;
     if (!recording && !speaking) {
-      if (!waiting && int32_t(millis() - chatResumeAt) >= 0)
+      if (!waiting && !sfxBusy && sfxNext == SND_NONE && int32_t(millis() - chatResumeAt) >= 0)
         listen(true, true);
       delay(2);
       return;
@@ -1498,7 +1547,7 @@ void loop() {
     wakeRun = true;
     bool pending = wakePendingAt && millis() - wakePendingAt < 8000;
     wakePendingAt = 0;
-    if ((wakeHit && millis() - turnEndedAt > 1000) || pending) {
+    if ((wakeHit && !sfxBusy && millis() - turnEndedAt > 1000) || pending) {
       Serial.printf("WAKE WORD detected: %s\n", wnWord);
       wakePause();
       playTone(1320, 70, 8000); // short "I'm here" blip

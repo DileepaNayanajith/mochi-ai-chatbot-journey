@@ -29,13 +29,23 @@ enum Gesture {
   G_LOVE,
   G_NOD,
   G_SHAKE,
+  G_CRYING,
+  G_LAUGHING,
+  G_DISGUSTED,
+  G_SULKY,
+  G_BURP,
+  G_SNEEZE,
+  G_HICCUP,
+  G_YAWN,
   G_COUNT
 };
 
 static const char *const GESTURE_NAMES[G_COUNT] = {
     "neutral",   "happy",    "excited",  "sad",      "angry",
     "surprised", "curious",  "confused", "thinking", "listening",
-    "speaking",  "sleepy",   "love",     "nod",      "shake"};
+    "speaking",  "sleepy",   "love",     "nod",      "shake",    "crying",
+    "laughing",  "disgusted", "sulky",   "burp",     "sneeze",
+    "hiccup",    "yawn"};
 
 struct Key {
   uint16_t t;
@@ -72,6 +82,20 @@ static const Key kNod[] = {{0, 0, 0},     {220, 0, -16}, {440, 0, 8},
                            {660, 0, -14}, {880, 0, 4},   {1100, 0, 0}};
 static const Key kShake[] = {{0, 0, 0},     {220, 22, 0},  {470, -22, 0},
                              {720, 18, 0},  {970, -14, 0}, {1200, 0, 0}};
+// Head hangs and sobs; bounces with laughter; turns away in disgust or in a sulk.
+static const Key kCrying[] = {{0, 0, 0},     {500, 0, -20},  {750, 0, -14}, {1000, 0, -21},
+                              {1250, 0, -14}, {1500, 0, -21}, {2000, 0, -18}};
+static const Key kLaughing[] = {{0, 0, 0},    {160, -3, 14}, {320, 3, 5},  {480, -3, 14}, {640, 3, 5},
+                                {800, -3, 13}, {960, 3, 5},   {1250, 0, 8}};
+static const Key kDisgusted[] = {{0, 0, 0},      {350, 20, 6},   {700, 24, 8},  {950, 18, 6},
+                                 {1200, 26, 8}, {2200, 20, 4}};
+static const Key kSulky[] = {{0, 0, 0}, {300, 0, 6}, {1100, 40, -8}};
+static const Key kBurp[] = {{0, 0, 0}, {350, 0, -8}, {600, 0, 12}, {1100, 0, 10}, {1500, 0, 0}};
+static const Key kSneeze[] = {{0, 0, 0},   {250, 0, 8},    {450, 0, 6},  {750, 0, 18},
+                              {900, 0, 18}, {1130, 0, -18}, {1500, 0, 0}};
+static const Key kHiccup[] = {{0, 0, 0},   {130, 0, 9},  {320, 0, 0}, {800, 0, 0},
+                              {930, 0, 10}, {1150, 0, 0}};
+static const Key kYawn[] = {{0, 0, 0}, {600, 0, 16}, {1100, 0, 16}, {1900, 0, -6}, {2400, 0, 0}};
 
 #define DEF(k, l, h) {k, uint8_t(sizeof(k) / sizeof(Key)), l, h}
 static const GestureDef GESTURES[G_COUNT] = {
@@ -79,7 +103,10 @@ static const GestureDef GESTURES[G_COUNT] = {
     DEF(kSad, false, 6000),     DEF(kAngry, false, 3500),    DEF(kSurprised, false, 2500),
     DEF(kCurious, false, 3500), DEF(kConfused, false, 3000), DEF(kThinking, true, 0),
     DEF(kListening, true, 0),   DEF(kSpeaking, true, 0),     DEF(kSleepy, false, 60000),
-    DEF(kLove, false, 4000),    DEF(kNod, false, 1200),      DEF(kShake, false, 1200)};
+    DEF(kLove, false, 4000),    DEF(kNod, false, 1200),      DEF(kShake, false, 1200),
+    DEF(kCrying, false, 3500),  DEF(kLaughing, false, 2500), DEF(kDisgusted, false, 2500),
+    DEF(kSulky, false, 4000),   DEF(kBurp, false, 1200),     DEF(kSneeze, false, 1200),
+    DEF(kHiccup, false, 900),   DEF(kYawn, false, 600)};
 #undef DEF
 
 inline uint16_t gestureLength(Gesture g) {
@@ -138,13 +165,14 @@ inline bool gestureFromName(const char *s, Gesture &out) {
   static const struct {
     const char *name;
     Gesture g;
-  } alias[] = {{"laughing", G_EXCITED},   {"friendly", G_HAPPY},   {"nods", G_NOD},   {"funny", G_HAPPY},       {"silly", G_EXCITED},
+  } alias[] = {{"friendly", G_HAPPY},   {"nods", G_NOD},   {"funny", G_HAPPY},       {"silly", G_EXCITED},
                {"winking", G_HAPPY},      {"confident", G_HAPPY},   {"delicious", G_HAPPY},
-               {"cool", G_HAPPY},         {"relaxed", G_NEUTRAL},   {"crying", G_SAD},
+               {"cool", G_HAPPY},         {"relaxed", G_NEUTRAL},   {"sulking", G_SULKY},
                {"embarrassed", G_SAD},    {"concerned", G_SAD},     {"loving", G_LOVE},
                {"kissy", G_LOVE},         {"shocked", G_SURPRISED}, {"agree", G_NOD},
                {"agreement", G_NOD},      {"yes", G_NOD},           {"disagree", G_SHAKE},
-               {"disagreement", G_SHAKE}, {"no", G_SHAKE}};
+               {"disagreement", G_SHAKE}, {"no", G_SHAKE},
+               {"disgust", G_DISGUSTED},  {"burping", G_BURP}};
   for (auto &a : alias)
     if (!strcmp(s, a.name)) {
       out = a.g;
