@@ -144,6 +144,7 @@ void gemSetup() {
   add("react", REACT_DESC, "gesture", GESTURE_NAMES, G_COUNT);
   add("look", LOOK_DESC, "direction", LOOK_NAMES, LOOK_COUNT);
   add("switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
+  addVolumeTool(f, "set_volume", true);
   addPlanTools(f, true);
   s["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 900;
   s["inputAudioTranscription"]["languageCodes"].add("si-LK");
@@ -180,6 +181,8 @@ void gemTool(JsonVariant call) {
         result = "unknown direction";
     } else if (name == "switch_ai")
       result = switchByVoice(c["args"]["ai"] | "");
+    else if (name == "set_volume")
+      result = setVolume(c["args"]);
     else if (isPlanTool(name.c_str())) {
       result = planTool(name, c["args"]);
       Serial.printf("TOOL %s -> %s\n", name.c_str(), result.c_str());

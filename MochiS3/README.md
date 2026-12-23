@@ -83,6 +83,7 @@ Git ignores `src/secrets.h`. Never commit it, and never share a firmware image b
 With a `GEMINI_API_KEY` in `src/secrets.h` ([create one here](https://aistudio.google.com/apikey)), the default build connects straight to the Gemini Live API. Without a key it uses XiaoZhi.
 
 - Model: `gemini-4-live`, chosen because its free tier lists no daily request limit (`gemini-live-1` allows 20 requests a day). Override with `#define GEMINI_MODEL` or `GEMINI_VOICE` in `src/secrets.h`.
+- **Volume by voice:** say "set volume 80", "louder" or "quieter". The scale is 0-100 (100 = loudest, 40 = the old default) and the level is saved. XiaoZhi calls `self.audio_speaker.set_volume`, Gemini calls `set_volume`; the serial `volume` command still takes the raw percent (10-300) and also prints the 0-100 level.
 - Gemini calls `react` and `look` for eyes and head movement. The button, continuous chat and "Jarvis" use the same controls with both brains.
 - **Switching AI:** tap the button three times quickly (within 1.5 s) to change between Gemini and XiaoZhi. You can also ask by voice, or send `brain gemini` / `brain xiaozhi`. No restart is needed, the choice is saved, and the screen shows `GEMINI READY` or `XIAOZHI READY`. `taps 3` simulates the three taps for testing.
 - After 10 idle minutes it stops reconnecting. Say "Jarvis" or press the button to wake it.

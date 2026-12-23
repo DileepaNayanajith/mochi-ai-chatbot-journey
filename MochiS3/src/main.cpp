@@ -183,6 +183,48 @@ inline int16_t speakerSample(int16_t in) {
   return int16_t(x);
 }
 
+// Voice volume control: people say 0-100 (100 = loudest = 300 %, 40 = the old default).
+static const char VOLUME_DESC[] =
+    "Set Mochi's speaker volume on a 0-100 scale (100 is the loudest). Use 'volume' when the user "
+    "says a number, like 'set volume 80'. Use 'change' for 'louder' (+15) or 'quieter' (-15). "
+    "Call with neither to read the current level. Returns the new level; confirm it in a few words.";
+int volumeLevel() { return (speakerVolume + 1) / 3; }
+
+void saveVolume() {
+  Preferences p;
+  p.begin("mochi", false);
+  p.putInt("volume", speakerVolume);
+  p.end();
+}
+
+String setVolume(JsonVariant a) {
+  int lvl = volumeLevel();
+  if (!a["volume"].isNull())
+    lvl = a["volume"].as<int>();
+  else if (!a["change"].isNull())
+    lvl += a["change"].as<int>();
+  else
+    return "volume is " + String(lvl) + " of 100";
+  lvl = constrain(lvl, 5, 100);
+  speakerVolume = lvl * 3;
+  saveVolume();
+  Serial.printf("VOLUME %d of 100 (%d%%)\n", lvl, speakerVolume);
+  return "volume set to " + String(lvl) + " of 100";
+}
+
+void addVolumeTool(JsonArray tools, const char *name, bool forGemini) {
+  auto t = tools.add<JsonObject>();
+  t["name"] = name;
+  t["description"] = VOLUME_DESC;
+  auto s = t[forGemini ? "parameters" : "inputSchema"].to<JsonObject>();
+  s["type"] = forGemini ? "OBJECT" : "object";
+  auto pr = s["properties"].to<JsonObject>();
+  pr["volume"]["type"] = forGemini ? "INTEGER" : "integer";
+  pr["volume"]["description"] = "New level, 0-100";
+  pr["change"]["type"] = forGemini ? "INTEGER" : "integer";
+  pr["change"]["description"] = "Amount to add or take away, like 15 or -15";
+}
+
 void playTone(int hz, int ms, int amp) {
   const int chunk = 240;
   int16_t buf[chunk * 2];
@@ -430,6 +472,7 @@ void mcp(JsonVariant p) {
             LOOK_DESC,
             "direction", dirs, LOOK_COUNT);
     addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
+    addVolumeTool(tools, "self.audio_speaker.set_volume", false);
     addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
@@ -448,6 +491,8 @@ void mcp(JsonVariant p) {
       reply("unknown direction", true);
   } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
+  } else if (method == "tools/call" && tool == "self.audio_speaker.set_volume") {
+    reply(setVolume(p["params"]["arguments"]).c_str(), false);
   } else if (method == "tools/call" && tool.startsWith("self.planner.")) {
     String out = planTool(tool.substring(13), p["params"]["arguments"]);
     Serial.printf("TOOL %s -> %s\n", tool.c_str(), out.c_str());
@@ -854,7 +899,8 @@ void serialCommand(String v) {
       p.putInt("volume", speakerVolume);
     }
     p.end();
-    Serial.printf("VOLUME %d%% (last speech peak %d of 32767)\n", speakerVolume, speechPeak);
+    Serial.printf("VOLUME %d%% = %d of 100 (last speech peak %d of 32767)\n", speakerVolume,
+                  volumeLevel(), speechPeak);
     speechPeak = 0;
   } else if (v == "tone")
     startupChime();
