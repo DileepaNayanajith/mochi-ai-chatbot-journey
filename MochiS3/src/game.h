@@ -58,7 +58,6 @@ void gameSay(const String &what) {
 }
 
 void gameShow(uint8_t mode, const char *board, const char *l1, const char *l2) {
-  guessStop();
   gameTouched = millis();
   faceGame(mode, board, l1, l2);
   faceWake();

@@ -113,7 +113,7 @@ the button stops it mid-song. The bottom right corner of the screen shows the cl
 - Serial test: `song` (the birthday tune), `tool start_countdown {"seconds":10}`, `tool list_plans`, `tool cancel_plan {"id":1}`.
 - Date logic test: `c++ -std=c++11 tests/planner.cpp -o /tmp/planner-test && /tmp/planner-test`
 
-## Moods, sulking, "left or right?" and funny moments
+## Moods, sulking and funny moments
 
 - **Moods with their own noise and head movement:** angry, sad, crying, disgusted and laughing. The AI picks them from the
   conversation. A noise plays before the reply, or right after it if MOCHI is already talking, and never while it listens.
@@ -123,14 +123,11 @@ the button stops it mid-song. The bottom right corner of the screen shows the cl
   sulking, it needs one more kind act each time (at most 3). Left alone, it calms down after 3 minutes. It still answers,
   shows reminders and plays while sulking. The AI reports rude or kind treatment with a tool, and a short list of clear
   phrases in `src/fun.h` works even if it does not.
-- **"Left or right?" game:** say "let's play left or right". MOCHI shows a picture in its eyes, hides it behind one eye,
-  and you guess which: say "left" or "right", or tap the button once for left and twice for right (your own left and right,
-  facing MOCHI). Five rounds. Holding the button still talks to MOCHI. After 45 s without an answer the game ends.
 - **Funny moments:** burp, sneeze, hiccup and yawn. Ask for one, or wait: after about every second conversation MOCHI does
   one by itself, 1.5 to 4 minutes later, only between 08:00 and 21:00.
-- Tools: `self.robot.treated`, `self.robot.guess_game` (XiaoZhi); `treated`, `guess_game` (Gemini).
-- Serial test: `crying`, `laughing`, `disgusted`, `burp`, ... (any gesture name), `rude`, `kind`, `guess`, `guess left`,
-  `guess right`, `guess stop`.
+- Tools: `self.robot.treated` (XiaoZhi); `treated` (Gemini).
+- `trace` prints every XiaoZhi message, and `ask <short text>` sends a typed question (XiaoZhi only).
+- Serial test: `crying`, `laughing`, `disgusted`, `burp`, ... (any gesture name), `rude`, `kind`.
 - Logic tests: `c++ -std=c++11 tests/play.cpp -o /tmp/play-test && /tmp/play-test`, and the same for `tests/sounds.cpp`
   (give it a folder to also write the noises as .wav files).
 
@@ -189,9 +186,8 @@ Things to try: "I passed my exam!" (excited/happy plus a congratulation), "I had
 | `src/motion.h` | Pure gesture keyframes, easing, limits, emotion mapping (host-tested) |
 | `src/face.h` | OLED eyes and PCA9685 servo task, I2C scan, servo arming |
 | `src/main.cpp` | Audio self-test, XiaoZhi OTA/activation/WebSocket/MCP, push-to-talk, wake-word turns |
-| `src/play.h`, `src/fun.h` | Temper and "left or right?" rules (host-tested), and their connection to the robot |
+| `src/play.h`, `src/fun.h` | Temper rules (host-tested), and their connection to the robot |
 | `src/sounds.h`, `src/sfx.h` | Synthesized noises (host-tested) and the task that plays them |
-| `src/pictures.h` | Pictures for the "left or right?" game |
 | `src/audio.h` | I2S mic/speaker wrapper (legacy driver on Arduino 2, i2s_std on Arduino 3+) |
 | `src/wakeword.h` | esp-sr WakeNet "Jarvis" detector |
 | `partitions_ww.csv`, `tools/flash_wakeword_model.sh` | Flash layout and model flasher for the wake-word build |

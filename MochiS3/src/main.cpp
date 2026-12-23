@@ -412,7 +412,7 @@ const char *switchByVoice(const char *to) {
 
 static const char GAME_DESC[] =
     "Start a game on the person's phone: rock-paper-scissors or tic-tac-toe, played over Wi-Fi. "
-    "Call when the person wants to play a game with you (not for the 'left or right' guessing game). Then tell them the address it returns.";
+    "Call when the person wants to play a game with you. Then tell them the address it returns.";
 String gameInvite();
 
 void addNoArgTool(JsonArray tools, const char *name, const char *desc, bool forGemini) {
@@ -499,7 +499,6 @@ void mcp(JsonVariant p) {
     addVolumeTool(tools, "self.audio_speaker.set_volume", false);
     addNoArgTool(tools, "self.robot.play_game", GAME_DESC, false);
     addTool(tools, "self.robot.treated", TREATED_DESC, "how", TREATED, 2);
-    addTool(tools, "self.robot.guess_game", GUESS_DESC, "choice", GUESS_CHOICES, 4);
     addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
@@ -520,10 +519,6 @@ void mcp(JsonVariant p) {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
   } else if (method == "tools/call" && tool == "self.robot.treated") {
     String out = moodTool(p["params"]["arguments"]["how"] | "");
-    reply(out.c_str(), out.startsWith("error"));
-  } else if (method == "tools/call" && tool == "self.robot.guess_game") {
-    String out = guessTool(p["params"]["arguments"]["choice"] | "");
-    Serial.printf("TOOL guess_game -> %s\n", out.c_str());
     reply(out.c_str(), out.startsWith("error"));
   } else if (method == "tools/call" && tool == "self.robot.play_game") {
     reply(gameInvite().c_str(), false);
@@ -553,8 +548,22 @@ void abortSpeaking();
 
 #include "gemini.h"
 
+uint32_t replyStartAt = 0; // XiaoZhi announced a reply
+#define REPLY_WAIT_MS 45000 // wait this long for its voice
+uint32_t tracePingAt = 0;
+bool trace = false; // serial 'trace': print every XiaoZhi message
+
 void eventWS(WStype_t type, uint8_t *data, size_t len) {
   lastEvent = millis();
+  static int audioFrames = 0;
+  if (trace && type == WStype_PONG)
+    Serial.printf("TRACE pong after %u ms\n", unsigned(millis() - tracePingAt));
+  if (type == WStype_BIN)
+    audioFrames++;
+  else if (trace && type == WStype_TEXT) {
+    Serial.printf("TRACE %d audio, then %.*s\n", audioFrames, (int)min<size_t>(len, 400), (const char *)data);
+    audioFrames = 0;
+  }
   switch (type) {
   case WStype_DISCONNECTED:
     if (wsConnectedAt || ready)
@@ -582,7 +591,11 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
       speechPeak = max(speechPeak, abs(int(pcm[i])));
       stereo[2 * i] = stereo[2 * i + 1] = speakerSample(pcm[i]);
     }
-    replySound = true;
+    if (!replySound) { // the voice starts now
+      replySound = true;
+      faceBase(B_SPEAKING);
+      setStatus("SPEAKING");
+    }
     sfxWait(); // a noise at the start of the reply finishes first
     spkWrite(stereo, n * 4, 200);
     return;
@@ -637,6 +650,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     }
     faceBase(B_THINKING);
   } else if (t == "mcp") {
+    replyStartAt = millis(); // still working on the reply
     mcp(d["payload"]);
   } else if (t == "tts") {
     String st = d["state"] | "";
@@ -648,10 +662,17 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
       replyDueAt = 0;
       speaking = true;
       replySound = false;
+      replyStartAt = millis();
       recording = armed = false;
-      faceBase(B_SPEAKING);
-      setStatus("SPEAKING");
+      faceBase(B_THINKING); // XiaoZhi can take many seconds before the voice starts
+      setStatus("THINKING");
     } else if (st == "sentence_start") {
+      if (chat && !speaking && millis() >= muteUntil) { // a very late reply: stop listening, play it
+        speaking = true;
+        replySound = recording = autoTurn = false;
+        replyStartAt = millis();
+        replyDueAt = 0;
+      }
       Serial.printf("MOCHI: %s\n", (const char *)(d["text"] | ""));
     } else if (st == "stop") {
       spkClear();
@@ -911,7 +932,7 @@ void serialCommand(String v) {
   Gesture g;
   if (v == "help") {
     Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | chtest | lookdemo | "
-                   "guess [left|right|stop] | rude | kind | scan | mic | tone | talk | send | status | reboot | forget");
+                   "rude | kind | scan | mic | tone | talk | send | status | reboot | forget");
     Serial.print("Gestures:");
     for (auto n : GESTURE_NAMES)
       Serial.printf(" %s", n);
@@ -921,10 +942,7 @@ void serialCommand(String v) {
   else if (v == "rude" || v == "kind") { // same as the AI's "treated" tool
     turnRude = turnKind = false;
     Serial.println(moodTool(v == "rude" ? "badly" : "kindly"));
-  } else if (v == "guess") // the "left or right?" game
-    guessStart();
-  else if (v == "guess left" || v == "guess right" || v == "guess stop")
-    Serial.println(guessTool(v.c_str() + 6));
+  }
   else if (v.startsWith("look ")) {
     LookDir d = lookFromName(v.substring(5).c_str());
     if (d == LOOK_BAD)
@@ -995,6 +1013,19 @@ void serialCommand(String v) {
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
+  } else if (v == "trace") {
+    trace = !trace;
+    Serial.printf("TRACE %s\n", trace ? "on" : "off");
+  } else if (v.startsWith("ask ") && ready && !gemini && !recording) { // typed instead of spoken (XiaoZhi)
+    JsonDocument d;
+    d["session_id"] = sid;
+    d["type"] = "listen";
+    d["state"] = "detect";
+    d["text"] = v.substring(4);
+    muteUntil = 0;
+    turnRude = turnKind = false;
+    sendDoc(d);
+    replyDueAt = millis();
   } else if (v == "song") // test the birthday tune
     playBirthday(BDAY_NOTES), spkClear();
   else if (v == "game")
@@ -1348,8 +1379,6 @@ void loop() {
   }
   if (button.releasedEdge)
     Serial.println("BUTTON released");
-  if (guess.running())
-    tripleTap = false; // quick answers in the game are not a switch
   if (tripleTap || (switchAt && int32_t(millis() - switchAt) >= 0 && !speaking)) {
     switchBrain();
     return;
@@ -1358,12 +1387,9 @@ void loop() {
   if (alertLoop())
     return;
   moodLoop();
-  if (!alertNow.active && guessLoop(button.pressedEdge, button.releasedEdge))
-    return;
   if (button.pressedEdge && moodPoke())
     return;
-  funnyLoop(recording || speaking || chat || replyDueAt || held || alertNow.active || guess.phase != GP_OFF ||
-            gameTouched || countdownEnd > utcNow());
+  funnyLoop(recording || speaking || chat || replyDueAt || held || alertNow.active || gameTouched || countdownEnd > utcNow());
 
 #if MOCHI_WAKE_WORD
   if (!ready) { // no Wi-Fi / XiaoZhi yet: react now, listen once connected
@@ -1434,6 +1460,10 @@ void loop() {
     }
   }
   ws.loop();
+  if (trace && ready && millis() - tracePingAt > 3000) { // is a slow reply the link or the server?
+    tracePingAt = millis();
+    ws.sendPing();
+  }
   if (gemini)
     gemLoop();
   if (wsConnectedAt && !ready && millis() - wsConnectedAt > HELLO_TIMEOUT_MS) {
@@ -1450,7 +1480,7 @@ void loop() {
     netRetryAt = millis() + (gemini ? 30000 : 5000);
     return;
   }
-  if (speaking && millis() - lastEvent > 15000)
+  if (speaking && (gemini || replySound ? millis() - lastEvent > 15000 : millis() - replyStartAt > REPLY_WAIT_MS))
     endSpeaking();
   if (replyDueAt && !chat && !speaking && !recording && millis() - replyDueAt > 12000) {
     replyDueAt = 0; // nothing was heard or no answer came

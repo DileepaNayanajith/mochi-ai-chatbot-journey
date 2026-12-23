@@ -40,53 +40,5 @@ int main() {
     for (int i = 0; i < 50; i++)
       assert(!s.poke(i * 3000));
   }
-  { // a whole game: 5 rounds, new picture every round, right score
-    Guess g;
-    uint32_t now = 0, rnd = 12345;
-    g.start(rnd, 8, now);
-    int wins = 0, last = -1;
-    for (int r = 1; r <= GUESS_ROUNDS; r++) {
-      assert(g.phase == GP_SHOW && g.round == r && g.picture != last && g.picture >= 0 && g.picture < 8);
-      last = g.picture;
-      while (g.phase != GP_WAIT)
-        g.tick(rnd = rnd * 1664525u + 1013904223u, 8, now += 20);
-      int pick = r % 2;
-      wins += pick == g.side;
-      assert(g.answer(pick, now) && g.phase == GP_REVEAL);
-      assert(!g.answer(pick, now)); // a repeated answer changes nothing
-      while (g.phase == GP_REVEAL || g.phase == GP_REACT)
-        g.tick(rnd = rnd * 1664525u + 1013904223u, 8, now += 20);
-    }
-    assert(g.phase == GP_OVER && !g.running() && g.score == wins);
-    g.tick(0, 8, now + 5000);
-    assert(g.phase == GP_OFF);
-    g.start(1, 8, 0); // nobody answers
-    for (now = 0; g.phase != GP_OFF; now += 20)
-      g.tick(1, 8, now);
-    assert(now > GUESS_WAIT_MS && now < GUESS_WAIT_MS + 5000);
-  }
-  { // both sides come up about equally often
-    int right = 0;
-    Guess g;
-    uint32_t r = 7;
-    for (int i = 0; i < 4000; i++) {
-      r ^= r << 13, r ^= r >> 17, r ^= r << 5;
-      g.start(r, 8, 0);
-      right += g.side;
-    }
-    assert(right > 1800 && right < 2200);
-  }
-  { // taps
-    Taps t;
-    assert(t.update(true, false, 0) == TAP_NONE && t.update(false, true, 100) == TAP_NONE);
-    assert(t.update(false, false, 300) == TAP_NONE && t.update(false, false, 560) == TAP_LEFT);
-    assert(t.update(false, false, 2000) == TAP_NONE);
-    t.update(true, false, 3000), t.update(false, true, 3100);
-    assert(t.update(true, false, 3300) == TAP_RIGHT);
-    assert(t.update(false, true, 3400) == TAP_NONE && t.update(false, false, 9000) == TAP_NONE);
-    t.update(true, false, 10000);
-    assert(t.update(false, false, 10500) == TAP_HOLD && t.update(false, true, 11000) == TAP_NONE);
-    assert(t.update(false, false, 12000) == TAP_NONE);
-  }
   puts("play tests passed");
 }

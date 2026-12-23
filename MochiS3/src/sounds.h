@@ -7,7 +7,6 @@
 enum Sound {
   SND_ANGRY, SND_SAD, SND_CRYING, SND_DISGUSTED, SND_LAUGHING, SND_SULK, SND_CHEER,
   SND_BURP, SND_SNEEZE, SND_HICCUP, SND_YAWN,
-  SND_SHUFFLE, SND_RIGHT_GUESS, SND_WRONG_GUESS,
   SND_COUNT, SND_NONE = SND_COUNT
 };
 
@@ -54,19 +53,10 @@ static const Seg sHiccup[] = {{480, 1250, 75, 0, 0, 5, 20, 85}, {0, 0, 725, 0, 0
                               {500, 1350, 75, 0, 0, 5, 20, 85}};
 static const Seg sYawn[] = {{430, 720, 480, 0, 0, 12, 15, 60}, {720, 640, 300, 4, 2, 15, 15, 70},
                             {640, 260, 720, 4, 2, 22, 15, 60}};
-static const Seg sShuffle[] = {{520, 760, 90, 0, 0, 0, 10, 50}, {0, 0, 130, 0, 0, 0, 0, 0},
-                               {760, 520, 90, 0, 0, 0, 10, 50}, {0, 0, 130, 0, 0, 0, 0, 0},
-                               {520, 760, 90, 0, 0, 0, 10, 50}, {0, 0, 130, 0, 0, 0, 0, 0},
-                               {760, 1040, 120, 0, 0, 0, 10, 55}};
-static const Seg sRight[] = {{784, 784, 90, 0, 0, 0, 10, 75}, {988, 988, 90, 0, 0, 0, 10, 75},
-                             {1175, 1175, 90, 0, 0, 0, 10, 75}, {1568, 1568, 240, 7, 2, 0, 10, 80}};
-static const Seg sWrong[] = {{440, 415, 200, 0, 0, 0, 40, 70}, {0, 0, 40, 0, 0, 0, 0, 0},
-                             {392, 250, 480, 6, 4, 0, 40, 70}};
-
 #define SND(a) {a, uint8_t(sizeof(a) / sizeof(Seg))}
 static const SoundDef SOUNDS[SND_COUNT] = {
     SND(sAngry), SND(sSad),    SND(sCrying), SND(sDisgusted), SND(sLaughing), SND(sSulk),  SND(sCheer),
-    SND(sBurp),  SND(sSneeze), SND(sHiccup), SND(sYawn),      SND(sShuffle),  SND(sRight), SND(sWrong)};
+    SND(sBurp),  SND(sSneeze), SND(sHiccup), SND(sYawn)};
 #undef SND
 
 inline uint32_t soundLength(Sound s) {

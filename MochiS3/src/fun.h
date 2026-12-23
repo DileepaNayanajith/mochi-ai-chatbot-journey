@@ -1,6 +1,6 @@
 #pragma once
-// MOCHI's temper (sulking and cheering up), noises for the moods, the "left or
-// right?" game and small funny moments. Included by main.cpp; the rules
+// MOCHI's temper (sulking and cheering up), noises for the moods and small
+// funny moments. Included by main.cpp; the rules
 // themselves are in play.h, which is tested on the host.
 #include "play.h"
 
@@ -57,7 +57,7 @@ Sound gestureSound(Gesture g) {
 Temper temper;
 
 // A reaction with its noise. The AI often reports one feeling twice (a tool
-// call and an emotion event), so its noises are not repeated within 10 s.
+// call and an emotion event), so its noises are not repeated within 30 s.
 void moodReact(Gesture g, Source src) {
   static Gesture last = G_NEUTRAL;
   static uint32_t lastAt = 0;
@@ -66,7 +66,7 @@ void moodReact(Gesture g, Source src) {
       (g == G_HAPPY || g == G_EXCITED || g == G_LOVE || g == G_LAUGHING))
     return faceReact(G_SULKY, src);
   faceReact(g, src);
-  if (src != SRC_LOCAL && g == last && millis() - lastAt < 10000)
+  if (src != SRC_LOCAL && g == last && millis() - lastAt < 30000)
     return;
   last = g;
   lastAt = millis();
@@ -167,141 +167,6 @@ bool moodPoke() {
     chatStop("annoyed");
   moodChanged(temper.annoy(millis()));
   return true;
-}
-
-// ---------------------------------------------------------------- left or right?
-Guess guess;
-Taps taps;
-
-void guessShow() {
-  GuessView v;
-  v.phase = guess.phase == GP_REACT ? 0 : guess.phase; // the eyes react
-  v.picture = guess.picture;
-  v.side = guess.side;
-  v.picked = guess.picked;
-  v.round = guess.round;
-  v.score = guess.score;
-  faceGuess(v);
-}
-
-void guessEnter() { // called whenever the phase has changed
-  switch (guess.phase) {
-  case GP_SHOW:
-    faceLook(LOOK_CENTER);
-    break;
-  case GP_SHUFFLE:
-    sfxAsk(SND_SHUFFLE, false);
-    break;
-  case GP_REVEAL: // the person's left is MOCHI's right
-    faceLook(guess.side ? LOOK_LEFT : LOOK_RIGHT);
-    sfxAsk(guess.won() ? SND_RIGHT_GUESS : SND_WRONG_GUESS);
-    Serial.printf("GUESS round %d: %s, it was %s (%d right)\n", guess.round, guess.won() ? "right" : "wrong",
-                  guess.side ? "right" : "left", guess.score);
-    break;
-  case GP_REACT: // a wrong guess makes MOCHI laugh
-    if (guess.won())
-      faceReact(G_EXCITED, SRC_LOCAL);
-    else
-      moodReact(G_LAUGHING, SRC_LOCAL);
-    break;
-  case GP_OVER:
-    Serial.printf("GUESS over: %d of %d\n", guess.score, guess.round);
-    sfxAsk(guess.score >= 3 ? SND_CHEER : SND_LAUGHING);
-    break;
-  default:
-    break;
-  }
-  guessShow();
-}
-
-void guessStop() {
-  if (guess.phase == GP_OFF)
-    return;
-  guess.phase = GP_OFF;
-  guessShow();
-}
-
-void guessStart() {
-  faceGame(0, nullptr, nullptr, nullptr);
-  taps.reset();
-  guess.start(esp_random(), PICTURES, millis());
-  Serial.println("GUESS started: one tap = left, two taps = right");
-  guessEnter();
-}
-
-static const char GUESS_DESC[] =
-    "Play the 'left or right?' game: Mochi shows a picture in its eyes, hides it behind one eye, and the "
-    "person guesses which eye. Call with 'start' when they want this guessing game, with 'left' or 'right' "
-    "when they answer, and 'stop' to end it. Never guess for them. Say only what the result tells you.";
-static const char *const GUESS_CHOICES[] = {"start", "left", "right", "stop"};
-
-String guessTool(const char *choice) {
-  String pic = PICTURE_NAMES[guess.picture];
-  if (!strcmp(choice, "start")) {
-    if (!guess.running())
-      guessStart();
-    return "Game on, 5 rounds. Ask: where does the " + String(PICTURE_NAMES[guess.picture]) +
-           " hide, left or right? They can say it, or tap once for left and twice for right.";
-  }
-  if (!strcmp(choice, "stop")) {
-    guessStop();
-    return "The game has ended.";
-  }
-  bool right = !strcmp(choice, "right");
-  if (!right && strcmp(choice, "left"))
-    return "error: use start, left, right or stop";
-  if (!guess.running())
-    return "No game is running. Call start first.";
-  if (guess.answer(right, millis()))
-    guessEnter();
-  String r = String(guess.won() ? "Correct! " : "Wrong! ") + "The " + pic + " was on the " +
-             (guess.side ? "right" : "left") + ". Score: " + guess.score + " of " + guess.round + ". ";
-  return r + (guess.round < GUESS_ROUNDS ? "The next round starts by itself: ask left or right again."
-                                         : "That was the last round. Say the final score.");
-}
-
-// Runs the game; true when it used up this button event.
-bool guessLoop(bool pressed, bool released) {
-  if (guess.phase == GP_OFF)
-    return false;
-  if (guess.phase == GP_WAIT && (speaking || replyDueAt || (recording && !chat)))
-    guess.at = millis(); // someone is talking: keep waiting
-  if (guess.tick(esp_random(), PICTURES, millis())) {
-    if (guess.phase == GP_WAIT)
-      taps.reset();
-    guessEnter();
-  }
-  if (!guess.running())
-    return false;
-  if (recording && !chat) // hold-to-talk or "Jarvis" turn: the button belongs to it
-    return false;
-  if (guess.phase != GP_WAIT)
-    return pressed || released;
-  TapResult t = taps.update(pressed, released, millis());
-  if (t == TAP_HOLD && ready && !chat) { // hold: talk to MOCHI as usual
-    if (speaking)
-      abortSpeaking();
-    playTone(1320, 70, 8000); // "speak now"
-    listen(true);
-    talkStart = millis() - 600; // so the release ends the turn, not a short tap
-    return true;
-  }
-  if (t == TAP_LEFT || t == TAP_RIGHT) {
-    if (speaking)
-      abortSpeaking();
-    if (recording) { // open chat: pause listening while the answer is shown
-      if (gemini)
-        ws.sendTXT("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
-      recording = autoTurn = false;
-      faceBase(B_IDLE);
-      setStatus("CHAT");
-    }
-    chatHeardAt = millis();
-    chatResumeAt = millis() + 2500;
-    if (guess.answer(t == TAP_RIGHT, millis()))
-      guessEnter();
-  }
-  return pressed || released;
 }
 
 // ---------------------------------------------------------------- funny moments

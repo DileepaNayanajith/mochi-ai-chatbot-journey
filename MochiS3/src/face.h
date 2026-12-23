@@ -154,8 +154,6 @@ static void arcEye(int x, int y, int r) {
     oled.drawCircle(x, y, r - i, U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_UPPER_LEFT);
 }
 
-#include "pictures.h"
-
 // Squeezed-shut eye, like > on the left and < on the right.
 static void squeezeEye(int x, int y, int inner) {
   for (int i = 0; i < 4; i++) {
@@ -440,66 +438,6 @@ static void drawGame(uint8_t mode, const char *board, const char *l1, const char
   oled.setFont(u8g2_font_5x7_tf);
 }
 
-// "Left or right?" screen (set by fun.h). The eyes are white, pictures are cut out.
-struct GuessView {
-  uint8_t phase = 0, picture = 0, side = 0, picked = 0, round = 0, score = 0;
-};
-static GuessView guessView; // guarded by faceMux
-static uint32_t guessAt = 0;
-
-static void drawGuess(const GuessView &g, uint32_t age) {
-  char line[24];
-  if (g.phase == 6) { // final score
-    oled.drawRFrame(0, 0, 128, 53, 4);
-    oled.setFont(u8g2_font_7x14B_tf);
-    drawCentered(g.score >= 4 ? "AMAZING!" : g.score >= 2 ? "GOOD GAME!" : "HE HE, I WIN!", 20);
-    oled.setFont(u8g2_font_6x10_tf);
-    snprintf(line, sizeof(line), "You got %d of %d", g.score, g.round);
-    drawCentered(line, 40);
-    oled.setFont(u8g2_font_5x7_tf);
-    return;
-  }
-  for (int side = 0; side < 2; side++) {
-    int x = side ? 95 : 33, y = 30, h = 34;
-    if (g.phase == 2) // shuffling: the eyes wink in turn
-      h = ((age / 220) % 2 == uint32_t(side)) ? 5 : 26;
-    oled.drawRBox(x - 23, y - h / 2, 46, h, h > 12 ? 8 : 2);
-    if (g.phase == 1)
-      drawPicture(g.picture, x, y, 0);
-    else if (g.phase == 3) {
-      oled.setDrawColor(0);
-      oled.setFont(u8g2_font_logisoso22_tr);
-      oled.drawStr(x - 6, y + 11, "?");
-      oled.setFont(u8g2_font_5x7_tf);
-      oled.setDrawColor(1);
-    } else if (g.phase == 4) {
-      if (side == g.side)
-        drawPicture(g.picture, x, y, 0);
-      else { // nothing here
-        oled.setDrawColor(0);
-        for (int i = 0; i < 3; i++) {
-          oled.drawLine(x - 7, y - 7 + i, x + 7, y + 6 + i);
-          oled.drawLine(x - 7, y + 6 + i, x + 7, y - 7 + i);
-        }
-        oled.setDrawColor(1);
-      }
-    }
-  }
-  if (g.phase == 1)
-    snprintf(line, sizeof(line), "%d/5 FIND THE %s", g.round, PICTURE_NAMES[g.picture % PICTURES]);
-  else if (g.phase == 4)
-    strlcpy(line, g.picked == g.side ? "YES! YOU FOUND IT" : "NOPE! WRONG EYE", sizeof(line));
-  else
-    strlcpy(line, g.phase == 3 ? "LEFT  or  RIGHT ?" : "HIDING...", sizeof(line));
-  oled.setFont(u8g2_font_6x10_tf);
-  drawCentered(line, 9);
-  oled.setFont(u8g2_font_5x7_tf);
-  if (g.phase == 3) {
-    oled.drawStr(33 - 12, 55, "1 tap");
-    oled.drawStr(95 - 15, 55, "2 taps");
-  }
-}
-
 static void formatLeft(uint32_t left, char *b, size_t n) {
   if (left >= 3600)
     snprintf(b, n, "%u:%02u:%02u", unsigned(left / 3600), unsigned(left / 60 % 60), unsigned(left % 60));
@@ -686,17 +624,10 @@ static void faceTask(void *) {
       strlcpy(g1, gameL1, sizeof(g1));
       strlcpy(g2, gameL2, sizeof(g2));
       portEXIT_CRITICAL(&faceMux);
-      GuessView gv;
-      portENTER_CRITICAL(&faceMux);
-      gv = guessView;
-      uint32_t gAge = now - guessAt;
-      portEXIT_CRITICAL(&faceMux);
       // A game shows over the eyes, but lets the reaction eyes through for a moment.
       bool gameEyes = s.eyesActive && now - s.eyesStart < 1200 && gm != 3;
       if (s.code[0])
         drawCode(s.code);
-      else if (gv.phase && !title[0])
-        drawGuess(gv, gAge);
       else if (gm && !title[0] && !gameEyes && s.base == B_IDLE)
         drawGame(gm, gb, g1, g2);
       else if (title[0] && (now / 2000) % 2 == 0)
@@ -859,13 +790,6 @@ void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
   strlcpy(gameL2, l2 ? l2 : "", sizeof(gameL2));
   gameMode = mode;
   faceSt.lastActivity = millis();
-  portEXIT_CRITICAL(&faceMux);
-}
-
-void faceGuess(const GuessView &v) {
-  portENTER_CRITICAL(&faceMux);
-  guessView = v;
-  guessAt = faceSt.lastActivity = millis();
   portEXIT_CRITICAL(&faceMux);
 }
 
