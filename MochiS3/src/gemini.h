@@ -249,8 +249,12 @@ void gemMessage(char *s, size_t len) {
   if (c.isNull())
     return;
   const char *in = c["inputTranscription"]["text"] | "";
-  if (*in)
+  static String heard; // this turn's words, which arrive in pieces
+  if (*in) {
     Serial.printf("USER: %s\n", in);
+    heard += in;
+    noteUserText(heard.c_str());
+  }
   gemSaid += c["outputTranscription"]["text"] | "";
   if (c["interrupted"] | false) {
     Serial.println("GEMINI interrupted");
@@ -259,6 +263,7 @@ void gemMessage(char *s, size_t len) {
     gemTurnDone = true;
   }
   if (c["turnComplete"] | false) {
+    heard = "";
     if (gemSaid.length())
       Serial.printf("MOCHI: %s\n", gemSaid.c_str());
     gemSaid = "";

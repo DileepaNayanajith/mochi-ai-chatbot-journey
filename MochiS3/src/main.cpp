@@ -48,6 +48,47 @@ uint32_t chatHeardAt = 0;  // last speech heard or reply finished
 uint32_t chatResumeAt = 0; // earliest time to listen again after a reply
 uint32_t replyDueAt = 0;   // speech was sent, reply not started yet
 uint32_t muteUntil = 0;    // drop late replies after a chat was ended
+// Saying "bye" in a chat: MOCHI answers, then the chat ends and the mic stays off.
+bool byeAsked = false, byeReplied = false;
+uint32_t byeAt = 0;
+#define BYE_WAIT_MS 8000 // end anyway if no goodbye reply starts by then
+
+static bool hasWord(const String &t, const char *w) {
+  int n = strlen(w);
+  for (int i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) {
+    bool before = i == 0 || !isalpha((unsigned char)t[i - 1]);
+    bool after = i + n >= (int)t.length() || !isalpha((unsigned char)t[i + n]);
+    if (before && after)
+      return true;
+  }
+  return false;
+}
+
+// English and common Sinhala goodbyes, as the speech-to-text writes them.
+bool saysBye(const char *text) {
+  String t = text;
+  t.toLowerCase();
+  static const char *latin[] = {"bye", "bye-bye", "byebye", "goodbye", "good bye", "good night",
+                                "see you", "ba bye", "bai", "gihin ennam"};
+  for (const char *w : latin)
+    if (hasWord(t, w))
+      return true;
+  static const char *sinhala[] = {"බායි", "බායිබායි", "බාය්", "ගිහින් එන්නම්", "සුබ රාත"};
+  for (const char *w : sinhala)
+    if (t.indexOf(w) >= 0)
+      return true;
+  return false;
+}
+
+// Called with what the person said (XiaoZhi stt, Gemini input transcription).
+void noteUserText(const char *text) {
+  if (!chat || byeAsked || !saysBye(text))
+    return;
+  byeAsked = true;
+  byeReplied = false;
+  byeAt = millis();
+  Serial.println("CHAT bye heard: ending after the goodbye");
+}
 #define AUTO_TURN_MS 9000 // wake-word turn: give up if the server hears nothing
 bool audioOk = false, ready = false, recording = false, speaking = false, armed = false;
 uint32_t lastEvent = 0, talkStart = 0, wsConnectedAt = 0;
@@ -504,6 +545,7 @@ void eventWS(WStype_t type, uint8_t *data, size_t len) {
     Serial.printf("USER: %s\n", (const char *)(d["text"] | ""));
     if (millis() < muteUntil)
       return;
+    noteUserText(d["text"] | "");
     chatHeardAt = replyDueAt = millis();
     if (autoTurn && recording) { // server VAD finished the wake-word turn
       recording = autoTurn = false;
@@ -727,8 +769,9 @@ void abortSpeaking() {
 }
 
 void chatStart() {
-  Serial.println("CHAT started (tap again to stop)");
+  Serial.println("CHAT started (tap again or say bye to stop)");
   chat = true;
+  byeAsked = false;
   serialTalk = false;
   chatHeardAt = millis();
   wakePause();
@@ -740,9 +783,12 @@ void chatStart() {
 void chatStop(const char *why) {
   Serial.printf("CHAT ended (%s)\n", why);
   chat = false;
+  bool bye = byeAsked;
+  byeAsked = false;
   if (recording)
     listen(false);
-  abortSpeaking(); // also cancels a reply that is still being prepared
+  if (!bye)
+    abortSpeaking(); // also cancels a reply that is still being prepared
   recording = autoTurn = false;
   replyDueAt = 0;
   muteUntil = millis() + 4000;
@@ -1280,6 +1326,18 @@ void loop() {
       chatStop("no speech");
       turnEndedAt = millis();
       return;
+    }
+    if (byeAsked) { // let MOCHI say goodbye, then close the chat
+      if (speaking)
+        byeReplied = true;
+      else if (byeReplied || millis() - byeAt > BYE_WAIT_MS) {
+        chatStop("bye");
+        turnEndedAt = millis();
+        return;
+      } else if (!recording) {
+        delay(2);
+        return;
+      }
     }
     bool waiting = replyDueAt && millis() - replyDueAt < 15000;
     if (!recording && !speaking) {
