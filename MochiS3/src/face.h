@@ -438,6 +438,11 @@ static void drawGame(uint8_t mode, const char *board, const char *l1, const char
   oled.setFont(u8g2_font_5x7_tf);
 }
 
+// Photo from the camera (set by cam.h): countdown digits, then the picture.
+static uint8_t photoBits[1024];
+static volatile uint32_t photoUntil = 0;
+static volatile uint8_t photoDigit = 0;
+
 static void formatLeft(uint32_t left, char *b, size_t n) {
   if (left >= 3600)
     snprintf(b, n, "%u:%02u:%02u", unsigned(left / 3600), unsigned(left / 60 % 60), unsigned(left % 60));
@@ -628,6 +633,14 @@ static void faceTask(void *) {
       bool gameEyes = s.eyesActive && now - s.eyesStart < 1200 && gm != 3;
       if (s.code[0])
         drawCode(s.code);
+      else if (photoDigit) {
+        char dgt[2] = {char('0' + photoDigit), 0};
+        oled.drawCircle(64, 28, 25);
+        oled.drawCircle(64, 28, 24);
+        oled.setFont(u8g2_font_logisoso32_tn);
+        drawCentered(dgt, 45);
+        oled.setFont(u8g2_font_5x7_tf);
+      }
       else if (gm && !title[0] && !gameEyes && s.base == B_IDLE)
         drawGame(gm, gb, g1, g2);
       else if (title[0] && (now / 2000) % 2 == 0)
@@ -638,6 +651,13 @@ static void faceTask(void *) {
         oled.setFont(u8g2_font_5x7_tf);
       } else
         drawEyes(e, now, age, -servoPos[0] / 6, -servoPos[1] / 5);
+      if (photoUntil && !photoDigit && int32_t(photoUntil - now) > 0) { // the photo fills the screen
+        oled.clearBuffer();
+        oled.drawXBM(0, 0, 128, 64, photoBits);
+        oled.sendBuffer();
+        vTaskDelay(pdMS_TO_TICKS(20));
+        continue;
+      }
       oled.drawStr(2, 63, s.status);
       int cw = oled.getStrWidth(corner);
       if (oled.getStrWidth(s.status) + cw < 118)
@@ -791,6 +811,17 @@ void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
   gameMode = mode;
   faceSt.lastActivity = millis();
   portEXIT_CRITICAL(&faceMux);
+}
+
+void facePhotoCount(int digit) {
+  photoUntil = 0;
+  photoDigit = digit;
+}
+void facePhoto(const uint8_t *bits, uint32_t ms) {
+  photoUntil = 0;
+  memcpy(photoBits, bits, sizeof(photoBits));
+  photoDigit = 0;
+  photoUntil = millis() + ms;
 }
 
 // Sulking: idle and speaking use the sulky eyes, with the head turned away.

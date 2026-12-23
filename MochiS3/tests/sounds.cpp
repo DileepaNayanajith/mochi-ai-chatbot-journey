@@ -8,7 +8,7 @@
 
 int main(int argc, char **argv) {
   static const char *names[SND_COUNT] = {"angry", "sad",    "crying", "disgusted", "laughing", "sulk",  "cheer",
-                                         "burp",  "sneeze", "hiccup", "yawn"};
+                                         "burp",  "sneeze", "hiccup", "yawn",  "shutter"};
   for (int rate : {16000, 24000})
     for (int s = 0; s < SND_COUNT; s++) {
       SoundGen g;

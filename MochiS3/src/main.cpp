@@ -10,6 +10,7 @@
 #include <WebSocketsClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/platform.h>
 #include <opus.h>
 #include "audio.h"
 #include "face.h"
@@ -408,7 +409,9 @@ const char *switchByVoice(const char *to) {
   return "ok, switching after this reply";
 }
 
+uint32_t replyStartAt = 0; // XiaoZhi announced a reply
 #include "fun.h"
+#include "cam.h"
 
 static const char GAME_DESC[] =
     "Start a game on the person's phone: rock-paper-scissors or tic-tac-toe, played over Wi-Fi. "
@@ -447,6 +450,19 @@ static const char LOOK_DESC[] =
     "Turn Mochi's head in a direction when the user asks it to look somewhere. "
     "Movement is bounded. The head keeps looking there until another look (use center to return) or gesture, or 60 seconds.";
 
+void addLookTool(JsonArray tools, const char *name, bool forGemini) {
+  auto t = tools.add<JsonObject>();
+  t["name"] = name;
+  t["description"] = LOOKAT_DESC;
+  if (forGemini)
+    t["behavior"] = "BLOCKING"; // wait for the picture instead of guessing meanwhile
+  auto s = t[forGemini ? "parameters" : "inputSchema"].to<JsonObject>();
+  s["type"] = forGemini ? "OBJECT" : "object";
+  s["required"].to<JsonArray>().add("question");
+  s["properties"]["question"]["type"] = forGemini ? "STRING" : "string";
+  s["properties"]["question"]["description"] = "What to find out from the picture";
+}
+
 void addTool(JsonArray tools, const char *name, const char *desc, const char *prop,
              const char *const *values, int count) {
   auto t = tools.add<JsonObject>();
@@ -483,6 +499,10 @@ void mcp(JsonVariant p) {
     r["isError"] = err;
   };
   if (method == "initialize") {
+    JsonVariant v = p["params"]["capabilities"]["vision"];
+    visionUrl = v["url"] | "";
+    visionToken = v["token"] | "";
+    Serial.printf("VISION service: %s\n", visionUrl.length() ? visionUrl.substring(0, visionUrl.indexOf('/', 8)).c_str() : "none");
     r["protocolVersion"] = "2024-11-05";
     r["capabilities"]["tools"].to<JsonObject>();
     r["serverInfo"]["name"] = "mochi";
@@ -504,6 +524,10 @@ void mcp(JsonVariant p) {
     addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
     addVolumeTool(tools, "self.audio_speaker.set_volume", false);
     addNoArgTool(tools, "self.robot.play_game", GAME_DESC, false);
+    if (strlen(LINK_NAME)) {
+      addLookTool(tools, "self.camera.take_photo", false);
+      addNoArgTool(tools, "self.camera.show_photo", PHOTO_DESC, false);
+    }
     addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
@@ -522,6 +546,13 @@ void mcp(JsonVariant p) {
       reply("unknown direction", true);
   } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
+  } else if (method == "tools/call" && tool == "self.camera.take_photo") {
+    String out = lookTool(p["params"]["arguments"]["question"] | "");
+    Serial.printf("TOOL take_photo -> %s\n", out.c_str());
+    reply(out.c_str(), out.startsWith("error"));
+  } else if (method == "tools/call" && tool == "self.camera.show_photo") {
+    String out = photoTool();
+    reply(out.c_str(), out.startsWith("error"));
   } else if (method == "tools/call" && tool == "self.robot.play_game") {
     reply(gameInvite().c_str(), false);
   } else if (method == "tools/call" && tool == "self.audio_speaker.set_volume") {
@@ -550,7 +581,6 @@ void abortSpeaking();
 
 #include "gemini.h"
 
-uint32_t replyStartAt = 0; // XiaoZhi announced a reply
 #define REPLY_WAIT_MS 45000 // wait this long for its voice
 uint32_t tracePingAt = 0;
 bool trace = false; // serial 'trace': print every XiaoZhi message
@@ -1015,10 +1045,20 @@ void serialCommand(String v) {
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
+  } else if (v == "photo") { // countdown, then the photo on the screen
+    Serial.println(photoTool());
+  } else if (v == "camera") { // photo at once
+    Serial.println(camPhoto() ? "CAMERA ok" : "CAMERA not connected");
   } else if (v == "trace") {
     trace = !trace;
     Serial.printf("TRACE %s\n", trace ? "on" : "off");
-  } else if (v.startsWith("ask ") && ready && !gemini && !recording) { // typed instead of spoken (XiaoZhi)
+  } else if (v.startsWith("ask ") && ready && gemini && !recording) { // typed instead of spoken
+    JsonDocument d;
+    d["realtimeInput"]["text"] = v.substring(4);
+    muteUntil = 0;
+    sendDoc(d);
+    replyDueAt = millis();
+  } else if (v.startsWith("ask ") && ready && !recording) {
     JsonDocument d;
     d["session_id"] = sid;
     d["type"] = "listen";
@@ -1099,6 +1139,15 @@ void setup() {
   printStatus();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_BUTTON), onButtonEdge, CHANGE);
+  // Encrypted connections keep their buffers in PSRAM: two at once (the talk and a
+  // photo upload) do not fit in the internal memory.
+  if (psramFound())
+    mbedtls_platform_set_calloc_free(
+        [](size_t n, size_t s) -> void * {
+          void *p = n * s >= 256 ? heap_caps_calloc(n, s, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
+          return p ? p : heap_caps_calloc(n, s, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        },
+        [](void *p) { heap_caps_free(p); });
   initFace();
   setStatus("HARDWARE TEST");
   {
@@ -1145,7 +1194,8 @@ void setup() {
     setStatus("SERIAL DEMO (NO WIFI)");
     return;
   }
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(strlen(LINK_NAME) ? WIFI_AP_STA : WIFI_STA);
+  linkBegin();
   WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
     static uint8_t lastReason = 0;
     uint8_t r = info.wifi_sta_disconnected.reason;
@@ -1389,6 +1439,7 @@ void loop() {
   if (alertLoop())
     return;
   moodLoop();
+  camLoop();
   if (button.pressedEdge && moodPoke())
     return;
   funnyLoop(recording || speaking || chat || replyDueAt || held || alertNow.active || gameTouched || countdownEnd > utcNow());

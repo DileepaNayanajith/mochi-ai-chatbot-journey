@@ -127,7 +127,7 @@ the button stops it mid-song. The bottom right corner of the screen shows the cl
 - **Funny moments:** burp, sneeze, hiccup and yawn. Ask for one, or wait: after about every second conversation MOCHI does
   one by itself, 1.5 to 4 minutes later, only between 08:00 and 21:00.
 - Tool: `treated` (Gemini).
-- `trace` prints every XiaoZhi message, and `ask <short text>` sends a typed question (XiaoZhi only).
+- `trace` prints every XiaoZhi message, and `ask <short text>` sends a typed question.
 - Serial test: `crying`, `laughing`, `disgusted`, `burp`, ... (any gesture name), `rude`, `kind`.
 - Logic tests: `c++ -std=c++11 tests/play.cpp -o /tmp/play-test && /tmp/play-test`, and the same for `tests/sounds.cpp`
   (give it a folder to also write the noises as .wav files).
@@ -201,3 +201,15 @@ Things to try: "I passed my exam!" (excited/happy plus a congratulation), "I had
 - Wake word is "Jarvis" only (no custom phrase yet), no echo cancellation (so the wake word is not listened for while MOCHI speaks), no MQTT/UDP transport, no firmware OTA download.
 - Sinhala needs the Gemini brain; XiaoZhi was tested in English only.
 - Audio goes to Google or XiaoZhi, depending on the active brain.
+
+## Camera (ESP32-CAM, `../MochiCam`)
+
+MOCHI makes its own Wi-Fi (`src/link.h`, copied from `src/link.example.h`) and the camera
+board joins it, so photos need no computer and no home network.
+
+- **"Take a photo of me"**: 3-2-1 on the screen, a shutter sound, then the photo on the
+  screen for 9 seconds. The photo stays on the two boards.
+- **"What do you see?"**: the photo is sent, encrypted, to the AI in use (XiaoZhi's vision
+  service, or Google's Gemini picture model), which needs internet. Allow 3 to 10 seconds.
+- Serial: `photo` (with countdown), `camera` (at once).
+- An empty `LINK_NAME` switches the camera off.

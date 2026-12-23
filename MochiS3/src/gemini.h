@@ -151,6 +151,10 @@ void gemSetup() {
   add("switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
   addVolumeTool(f, "set_volume", true);
   addNoArgTool(f, "play_game", GAME_DESC, true);
+  if (strlen(LINK_NAME)) {
+    addLookTool(f, "look_with_camera", true);
+    addNoArgTool(f, "take_photo", PHOTO_DESC, true);
+  }
   add("treated", TREATED_DESC, "how", TREATED, 2);
   addPlanTools(f, true);
   s["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 900;
@@ -192,6 +196,11 @@ void gemTool(JsonVariant call) {
       result = switchByVoice(c["args"]["ai"] | "");
     else if (name == "treated")
       result = moodTool(c["args"]["how"] | "");
+    else if (name == "look_with_camera") {
+      result = lookTool(c["args"]["question"] | "");
+      Serial.printf("TOOL look_with_camera -> %s\n", result.c_str());
+    } else if (name == "take_photo")
+      result = photoTool();
     else if (name == "play_game")
       result = gameInvite();
     else if (name == "set_volume")
