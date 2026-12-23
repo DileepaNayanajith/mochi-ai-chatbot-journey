@@ -47,7 +47,7 @@ struct FaceState {
   char code[16] = "";
 };
 
-static FaceState fs;
+static FaceState faceSt;
 static portMUX_TYPE faceMux = portMUX_INITIALIZER_UNLOCKED;
 static bool hasOled = false, hasPwm = false;
 static volatile bool servoArmed = false, armChanged = false, scanRequest = false;
@@ -285,6 +285,43 @@ static void drawAlert(const char *title, const char *text) {
   oled.setFont(u8g2_font_5x7_tf);
 }
 
+// Phone game screen (set by game.h): 1 rock-paper-scissors, 2 tic-tac-toe, 3 address.
+static volatile uint8_t gameMode = 0;
+static char gameBoard[10] = "", gameL1[24] = "", gameL2[24] = "";
+
+static void drawGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
+  if (mode == 2) { // board on the left, cells 17 px
+    for (int i = 1; i < 3; i++) {
+      oled.drawHLine(2, 2 + 17 * i, 51);
+      oled.drawVLine(2 + 17 * i, 2, 51);
+    }
+    for (int c = 0; c < 9; c++) {
+      int x = 2 + (c % 3) * 17 + 8, y = 2 + (c / 3) * 17 + 8;
+      if (board[c] == 'X') {
+        oled.drawLine(x - 5, y - 5, x + 5, y + 5);
+        oled.drawLine(x - 5, y + 5, x + 5, y - 5);
+        oled.drawLine(x - 4, y - 5, x + 5, y + 4);
+        oled.drawLine(x - 5, y + 4, x + 4, y - 5);
+      } else if (board[c] == 'O') {
+        oled.drawCircle(x, y, 6);
+        oled.drawCircle(x, y, 5);
+      }
+    }
+    oled.setFont(u8g2_font_6x10_tf);
+    oled.drawStr(60, 20, "TIC TAC");
+    oled.drawStr(60, 31, "TOE");
+    oled.setFont(u8g2_font_7x14B_tf);
+    oled.drawStr(60, 48, l2);
+  } else {
+    oled.drawRFrame(0, 0, 128, 53, 4);
+    oled.setFont(mode == 3 ? u8g2_font_6x10_tf : u8g2_font_7x14B_tf);
+    drawCentered(l1, mode == 3 ? 18 : 22);
+    oled.setFont(mode == 3 ? u8g2_font_7x14B_tf : u8g2_font_6x10_tf);
+    drawCentered(l2, mode == 3 ? 38 : 40);
+  }
+  oled.setFont(u8g2_font_5x7_tf);
+}
+
 static void formatLeft(uint32_t left, char *b, size_t n) {
   if (left >= 3600)
     snprintf(b, n, "%u:%02u:%02u", unsigned(left / 3600), unsigned(left / 60 % 60), unsigned(left % 60));
@@ -322,23 +359,23 @@ static void faceTask(void *) {
     portENTER_CRITICAL(&faceMux);
     // Expire finished gestures, eyes and looks. While MOCHI is speaking (and
     // briefly afterwards) the current reaction is held instead.
-    bool holding = fs.base == B_SPEAKING || int32_t(fs.holdUntil - now) > 0;
-    if (fs.gestureActive && !holding &&
-        now - fs.gestureStart > gestureLength(fs.gesture) + GESTURES[fs.gesture].holdMs)
-      fs.gestureActive = false;
-    if (fs.eyesActive && !holding &&
-        now - fs.eyesStart > gestureLength(fs.eyes) + GESTURES[fs.eyes].holdMs)
-      fs.eyesActive = false;
-    if (fs.lookActive && !holding && now - fs.lookStart > LOOK_HOLD_MS)
-      fs.lookActive = false;
+    bool holding = faceSt.base == B_SPEAKING || int32_t(faceSt.holdUntil - now) > 0;
+    if (faceSt.gestureActive && !holding &&
+        now - faceSt.gestureStart > gestureLength(faceSt.gesture) + GESTURES[faceSt.gesture].holdMs)
+      faceSt.gestureActive = false;
+    if (faceSt.eyesActive && !holding &&
+        now - faceSt.eyesStart > gestureLength(faceSt.eyes) + GESTURES[faceSt.eyes].holdMs)
+      faceSt.eyesActive = false;
+    if (faceSt.lookActive && !holding && now - faceSt.lookStart > LOOK_HOLD_MS)
+      faceSt.lookActive = false;
     // Idle for a long time: get sleepy (local fallback, not AI logic).
-    if (fs.base == B_IDLE && !fs.gestureActive && now - fs.lastActivity > SLEEP_AFTER_MS) {
-      fs.gesture = fs.eyes = G_SLEEPY;
-      fs.gestureStart = fs.eyesStart = now;
-      fs.gestureActive = fs.eyesActive = true;
-      fs.lastActivity = now;
+    if (faceSt.base == B_IDLE && !faceSt.gestureActive && now - faceSt.lastActivity > SLEEP_AFTER_MS) {
+      faceSt.gesture = faceSt.eyes = G_SLEEPY;
+      faceSt.gestureStart = faceSt.eyesStart = now;
+      faceSt.gestureActive = faceSt.eyesActive = true;
+      faceSt.lastActivity = now;
     }
-    s = fs;
+    s = faceSt;
     portEXIT_CRITICAL(&faceMux);
 
     // Target pose: servo test > look command > emotion gesture > base state.
@@ -459,8 +496,19 @@ static void faceTask(void *) {
         Local l = toLocal(utc);
         snprintf(corner, sizeof(corner), "%02d:%02d", l.hour, l.minute);
       }
+      uint8_t gm = gameMode;
+      char gb[10], g1[24], g2[24];
+      portENTER_CRITICAL(&faceMux);
+      strlcpy(gb, gameBoard, sizeof(gb));
+      strlcpy(g1, gameL1, sizeof(g1));
+      strlcpy(g2, gameL2, sizeof(g2));
+      portEXIT_CRITICAL(&faceMux);
+      // A game shows over the eyes, but lets the reaction eyes through for a moment.
+      bool gameEyes = s.eyesActive && now - s.eyesStart < 1200 && gm != 3;
       if (s.code[0])
         drawCode(s.code);
+      else if (gm && !title[0] && !gameEyes && s.base == B_IDLE)
+        drawGame(gm, gb, g1, g2);
       else if (title[0] && (now / 2000) % 2 == 0)
         drawAlert(title, text);
       else if (left && !title[0] && s.base == B_IDLE && (left <= 10 || (now / 4000) % 2)) {
@@ -498,7 +546,7 @@ void initFace() {
   p.end();
   Serial.printf("Servo outputs: %s (send 'arm' / 'disarm')\n",
                 servoArmed ? "ARMED (saved)" : "DISARMED");
-  fs.lastActivity = fs.baseStart = millis();
+  faceSt.lastActivity = faceSt.baseStart = millis();
   xTaskCreatePinnedToCore(faceTask, "face", 6144, nullptr, 2, nullptr, 0);
 }
 
@@ -541,23 +589,23 @@ void lookDemo() { runSequence(kLookDemo, sizeof(kLookDemo) / sizeof(Key)); }
 void faceReact(Gesture g, Source src) {
   uint32_t now = millis();
   portENTER_CRITICAL(&faceMux);
-  fs.lastActivity = now;
-  fs.eyes = g;
-  fs.eyesStart = now;
-  fs.eyesActive = g != G_NEUTRAL;
+  faceSt.lastActivity = now;
+  faceSt.eyes = g;
+  faceSt.eyesStart = now;
+  faceSt.eyesActive = g != G_NEUTRAL;
   // An llm emotion right after an MCP gesture (e.g. a nod) changes the eyes
   // only, so it does not cancel the deliberate head movement.
   // An emotion event never cancels a requested look direction either.
   bool keepMotion = src == SRC_EMOTION &&
-                    (fs.lookActive || (fs.gestureActive && now - fs.lastMcp < 3000));
+                    (faceSt.lookActive || (faceSt.gestureActive && now - faceSt.lastMcp < 3000));
   if (!keepMotion) {
-    fs.gesture = g;
-    fs.gestureStart = now;
-    fs.gestureActive = g != G_NEUTRAL;
-    fs.lookActive = false;
+    faceSt.gesture = g;
+    faceSt.gestureStart = now;
+    faceSt.gestureActive = g != G_NEUTRAL;
+    faceSt.lookActive = false;
   }
   if (src == SRC_MCP)
-    fs.lastMcp = now;
+    faceSt.lastMcp = now;
   portEXIT_CRITICAL(&faceMux);
   static const char *srcName[] = {"local", "emotion", "mcp"};
   Serial.printf("REACT %s (%s)%s\n", GESTURE_NAMES[g], srcName[src],
@@ -566,37 +614,37 @@ void faceReact(Gesture g, Source src) {
 
 void faceBase(Base b) {
   portENTER_CRITICAL(&faceMux);
-  if (fs.base != b) {
-    if (fs.base == B_SPEAKING) // let the reaction linger a moment after speech
-      fs.holdUntil = millis() + AFTER_SPEECH_HOLD_MS;
+  if (faceSt.base != b) {
+    if (faceSt.base == B_SPEAKING) // let the reaction linger a moment after speech
+      faceSt.holdUntil = millis() + AFTER_SPEECH_HOLD_MS;
     if (b == B_LISTENING) { // a new turn clears the previous reaction
-      fs.gestureActive = fs.eyesActive = false; // keep a requested look
-      fs.holdUntil = 0;
+      faceSt.gestureActive = faceSt.eyesActive = false; // keep a requested look
+      faceSt.holdUntil = 0;
     }
-    fs.base = b;
-    fs.baseStart = millis();
+    faceSt.base = b;
+    faceSt.baseStart = millis();
   }
-  fs.lastActivity = millis();
-  if (b != B_IDLE && fs.gestureActive && fs.gesture == G_SLEEPY)
-    fs.gestureActive = fs.eyesActive = false; // wake up
+  faceSt.lastActivity = millis();
+  if (b != B_IDLE && faceSt.gestureActive && faceSt.gesture == G_SLEEPY)
+    faceSt.gestureActive = faceSt.eyesActive = false; // wake up
   portEXIT_CRITICAL(&faceMux);
 }
 
 void faceLook(LookDir d) {
   portENTER_CRITICAL(&faceMux);
-  fs.look = lookPose(d);
-  fs.lookStart = fs.lastActivity = millis();
-  fs.lookActive = d != LOOK_CENTER;
-  fs.lastMcp = millis();
-  if (fs.gestureActive && fs.gesture == G_SLEEPY)
-    fs.gestureActive = fs.eyesActive = false;
+  faceSt.look = lookPose(d);
+  faceSt.lookStart = faceSt.lastActivity = millis();
+  faceSt.lookActive = d != LOOK_CENTER;
+  faceSt.lastMcp = millis();
+  if (faceSt.gestureActive && faceSt.gesture == G_SLEEPY)
+    faceSt.gestureActive = faceSt.eyesActive = false;
   portEXIT_CRITICAL(&faceMux);
   Serial.printf("LOOK pan=%d tilt=%d\n", lookPose(d).pan, lookPose(d).tilt);
 }
 
 void faceStatus(const char *s) {
   portENTER_CRITICAL(&faceMux);
-  strlcpy(fs.status, s, sizeof(fs.status));
+  strlcpy(faceSt.status, s, sizeof(faceSt.status));
   portEXIT_CRITICAL(&faceMux);
 }
 
@@ -614,16 +662,26 @@ void faceAlert(const char *title, const char *text) {
   portEXIT_CRITICAL(&faceMux);
 }
 
+void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
+  portENTER_CRITICAL(&faceMux);
+  strlcpy(gameBoard, board ? board : "", sizeof(gameBoard));
+  strlcpy(gameL1, l1 ? l1 : "", sizeof(gameL1));
+  strlcpy(gameL2, l2 ? l2 : "", sizeof(gameL2));
+  gameMode = mode;
+  faceSt.lastActivity = millis();
+  portEXIT_CRITICAL(&faceMux);
+}
+
 void faceCode(const char *c) {
   portENTER_CRITICAL(&faceMux);
-  strlcpy(fs.code, c ? c : "", sizeof(fs.code));
+  strlcpy(faceSt.code, c ? c : "", sizeof(faceSt.code));
   portEXIT_CRITICAL(&faceMux);
 }
 
 void faceWake() {
   portENTER_CRITICAL(&faceMux);
-  fs.lastActivity = millis();
-  if (fs.gestureActive && fs.gesture == G_SLEEPY)
-    fs.gestureActive = fs.eyesActive = false;
+  faceSt.lastActivity = millis();
+  if (faceSt.gestureActive && faceSt.gesture == G_SLEEPY)
+    faceSt.gestureActive = faceSt.eyesActive = false;
   portEXIT_CRITICAL(&faceMux);
 }

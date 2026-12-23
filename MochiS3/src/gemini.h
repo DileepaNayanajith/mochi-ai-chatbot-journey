@@ -27,7 +27,7 @@ static const char GEM_PERSONA[] =
     "Call look only when asked to look somewhere. Never mention these tools by name. "
     "You can set reminders, countdowns and birthdays with your tools: always call the tool, never "
     "just promise, and confirm what the result says. For the time or date call get_time. "
-    "A message starting with [Mochi event] comes from your own alarm clock, not from the person.";
+    "A message starting with [Mochi event] comes from your own alarm clock or a phone game, not from the person.";
 
 int16_t *gemRing = nullptr;     // single producer (loop), single consumer (task)
 volatile uint32_t gemHead = 0, gemTail = 0;
@@ -145,6 +145,7 @@ void gemSetup() {
   add("look", LOOK_DESC, "direction", LOOK_NAMES, LOOK_COUNT);
   add("switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
   addVolumeTool(f, "set_volume", true);
+  addNoArgTool(f, "play_game", GAME_DESC, true);
   addPlanTools(f, true);
   s["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 900;
   s["inputAudioTranscription"]["languageCodes"].add("si-LK");
@@ -181,6 +182,8 @@ void gemTool(JsonVariant call) {
         result = "unknown direction";
     } else if (name == "switch_ai")
       result = switchByVoice(c["args"]["ai"] | "");
+    else if (name == "play_game")
+      result = gameInvite();
     else if (name == "set_volume")
       result = setVolume(c["args"]);
     else if (isPlanTool(name.c_str())) {

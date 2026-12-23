@@ -403,6 +403,21 @@ const char *switchByVoice(const char *to) {
   return "ok, switching after this reply";
 }
 
+static const char GAME_DESC[] =
+    "Start a game on the person's phone: rock-paper-scissors or tic-tac-toe, played over Wi-Fi. "
+    "Call when the person wants to play a game with you. Then tell them the address it returns.";
+String gameInvite();
+
+void addNoArgTool(JsonArray tools, const char *name, const char *desc, bool forGemini) {
+  auto t = tools.add<JsonObject>();
+  t["name"] = name;
+  t["description"] = desc;
+  if (!forGemini) {
+    t["inputSchema"]["type"] = "object";
+    t["inputSchema"]["properties"].to<JsonObject>();
+  }
+}
+
 static const char REACT_DESC[] =
     "Physically express Mochi's feeling with OLED eyes and a smooth head movement. "
     "Call it once, before or while replying, whenever the conversation has emotional "
@@ -473,6 +488,7 @@ void mcp(JsonVariant p) {
             "direction", dirs, LOOK_COUNT);
     addTool(tools, "self.robot.switch_ai", SWITCH_DESC, "ai", BRAIN_NAMES, 2);
     addVolumeTool(tools, "self.audio_speaker.set_volume", false);
+    addNoArgTool(tools, "self.robot.play_game", GAME_DESC, false);
     addPlanTools(tools, false);
   } else if (method == "tools/call" && tool == "self.robot.react") {
     Gesture g;
@@ -491,6 +507,8 @@ void mcp(JsonVariant p) {
       reply("unknown direction", true);
   } else if (method == "tools/call" && tool == "self.robot.switch_ai") {
     reply(switchByVoice(p["params"]["arguments"]["ai"] | ""), false);
+  } else if (method == "tools/call" && tool == "self.robot.play_game") {
+    reply(gameInvite().c_str(), false);
   } else if (method == "tools/call" && tool == "self.audio_speaker.set_volume") {
     reply(setVolume(p["params"]["arguments"]).c_str(), false);
   } else if (method == "tools/call" && tool.startsWith("self.planner.")) {
@@ -941,7 +959,9 @@ void serialCommand(String v) {
   else if (v == "talk" && ready && !recording) {
     serialTalk = true; // speak now; 'send' ends the turn
     listen(true);
-  } else if (v == "chat" && ready) // same as a short tap
+  } else if (v == "game")
+    Serial.printf("GAME %s\n", gameInvite().c_str());
+  else if (v == "chat" && ready) // same as a short tap
     chat ? chatStop("serial") : chatStart();
   else if (v == "send" && recording) {
     serialTalk = false;
@@ -1120,6 +1140,8 @@ void alertSpeak() {
   alertNow.spoken = true;
 }
 
+#include "game.h"
+
 // Returns true while the button press belongs to the alert.
 bool alertLoop() {
   uint32_t now = utcNow();
@@ -1239,6 +1261,7 @@ void switchBrain() {
 void loop() {
   if (Serial.available())
     serialCommand(Serial.readStringUntil('\n'));
+  gameLoop();
 
   // Debounced button edges are logged for hardware verification.
   button.update();
