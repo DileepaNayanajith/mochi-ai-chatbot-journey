@@ -5,6 +5,7 @@
 #include "planner.h"
 #include <Arduino.h>
 #include <Preferences.h>
+#include <qrcode.h>
 #include <U8g2lib.h>
 #include <Wire.h>
 #include "motion.h"
@@ -405,6 +406,25 @@ static void drawAlert(const char *title, const char *text) {
 static volatile uint8_t gameMode = 0;
 static char gameBoard[10] = "", gameL1[24] = "", gameL2[24] = "";
 
+// A QR code on the left, three short lines on the right.
+static uint8_t qrBits[8 * 33];
+static volatile uint8_t qrSize = 0;
+static char qrText[3][12];
+static void drawQr() {
+  int n = qrSize, x0 = 33 - n, y0 = 32 - n;
+  oled.drawBox(0, 0, 66, 64); // light background with a quiet edge
+  oled.setDrawColor(0);
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++)
+      if (qrBits[y * 8 + x / 8] >> (x & 7) & 1)
+        oled.drawBox(x0 + 2 * x, y0 + 2 * y, 2, 2);
+  oled.setDrawColor(1);
+  oled.setFont(u8g2_font_6x10_tf);
+  for (int i = 0; i < 3; i++)
+    oled.drawStr(69, 18 + 14 * i, qrText[i]);
+  oled.setFont(u8g2_font_5x7_tf);
+}
+
 static void drawGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
   if (mode == 2) { // board on the left, cells 17 px
     for (int i = 1; i < 3; i++) {
@@ -658,6 +678,13 @@ static void faceTask(void *) {
         vTaskDelay(pdMS_TO_TICKS(20));
         continue;
       }
+      if (gameMode == 4 && !s.code[0] && !photoDigit && !title[0]) { // the code needs the full height
+        oled.clearBuffer();
+        drawQr();
+        oled.sendBuffer();
+        vTaskDelay(pdMS_TO_TICKS(60));
+        continue;
+      }
       oled.drawStr(2, 63, s.status);
       int cw = oled.getStrWidth(corner);
       if (oled.getStrWidth(s.status) + cw < 118)
@@ -801,6 +828,28 @@ void faceAlert(const char *title, const char *text) {
   strlcpy(alertTitle, title, sizeof(alertTitle));
   strlcpy(alertText, ascii ? text : "", sizeof(alertText));
   portEXIT_CRITICAL(&faceMux);
+}
+
+void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2);
+void faceQr(const String &data, const char *l1, const char *l2, const char *l3) {
+  QRCode q;
+  static uint8_t work[140];
+  if (qrcode_initText(&q, work, 3, ECC_LOW, data.c_str()))
+    return;
+  static uint8_t bits[sizeof(qrBits)];
+  memset(bits, 0, sizeof(bits));
+  for (int y = 0; y < q.size; y++)
+    for (int x = 0; x < q.size; x++)
+      if (qrcode_getModule(&q, x, y))
+        bits[y * 8 + x / 8] |= 1 << (x & 7);
+  portENTER_CRITICAL(&faceMux);
+  memcpy(qrBits, bits, sizeof(bits));
+  qrSize = q.size;
+  strlcpy(qrText[0], l1, sizeof(qrText[0]));
+  strlcpy(qrText[1], l2, sizeof(qrText[1]));
+  strlcpy(qrText[2], l3, sizeof(qrText[2]));
+  portEXIT_CRITICAL(&faceMux);
+  faceGame(4, nullptr, nullptr, nullptr);
 }
 
 void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2) {

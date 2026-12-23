@@ -414,9 +414,10 @@ uint32_t replyStartAt = 0; // XiaoZhi announced a reply
 #include "cam.h"
 
 static const char GAME_DESC[] =
-    "Start a game on the person's phone: rock-paper-scissors or tic-tac-toe, played over Wi-Fi. "
-    "Call when the person wants to play a game with you. Then tell them the address it returns.";
+    "Open Mochi's phone page: chess, tic-tac-toe, rock-paper-scissors and the live camera. "
+    "Call when the person wants to play a game with you or watch the camera on the phone.";
 String gameInvite();
+extern bool wifiTest;
 
 void addNoArgTool(JsonArray tools, const char *name, const char *desc, bool forGemini) {
   auto t = tools.add<JsonObject>();
@@ -1070,7 +1071,33 @@ void serialCommand(String v) {
     replyDueAt = millis();
   } else if (v == "song") // test the birthday tune
     playBirthday(BDAY_NOTES), spkClear();
-  else if (v == "game")
+  else if (v == "live") { // speed of the phone's live view, asked for the way a phone does
+    uint32_t t0 = millis(), bytes = 0;
+    int n = 0, bad = 0;
+    while (millis() - t0 < 5000) {
+      WiFiClient c;
+      HTTPClient h;
+      h.begin(c, "127.0.0.1", 81, "/live.jpg");
+      int code = h.GET();
+      if (code != 200)
+        Serial.printf("LIVE HTTP %d\n", code);
+      if (code == 200) {
+        n++;
+        bytes += h.getSize();
+        uint8_t skip[512];
+        while (c.connected() || c.available())
+          if (c.read(skip, sizeof(skip)) <= 0)
+            delay(1);
+      } else
+        bad++;
+      h.end();
+    }
+    Serial.printf("LIVE %d pictures in 5 s, %d refused, %u KB\n", n, bad, unsigned(bytes >> 10));
+  } else if (v == "offline" || v == "online") {
+    wifiTest = v == "offline";
+    WiFi.disconnect();
+    Serial.println("Home Wi-Fi test switched");
+  } else if (v == "game")
     Serial.printf("GAME %s\n", gameInvite().c_str());
   else if (v == "chat" && ready) // same as a short tap
     chat ? chatStop("serial") : chatStart();
@@ -1196,6 +1223,12 @@ void setup() {
   }
   WiFi.mode(strlen(LINK_NAME) ? WIFI_AP_STA : WIFI_STA);
   linkBegin();
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+    Serial.println("MOCHI Wi-Fi: a device joined");
+  }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+    Serial.println("MOCHI Wi-Fi: a device left");
+  }, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
   WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
     static uint8_t lastReason = 0;
     uint8_t r = info.wifi_sta_disconnected.reason;
@@ -1217,7 +1250,7 @@ void setup() {
                     found);
     WiFi.scanDelete();
   }
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(!strlen(LINK_NAME)); // with MOCHI's own Wi-Fi on, homeWifiLoop() does it
   WiFi.setSleep(false);
   WiFi.begin(WIFI_NAME, WIFI_PASS);
   // Full 20 dBm makes this board's small antenna drop most TCP packets on the
@@ -1417,10 +1450,31 @@ void switchBrain() {
   button.stable = button.lastRaw = digitalRead(PIN_BUTTON) == LOW;
 }
 
+// Looking for the home Wi-Fi interrupts MOCHI's own, so without it MOCHI looks often for
+// half a minute and then only every 20 seconds. Phone games and the camera go on.
+bool wifiTest = false; // serial 'offline': pretend the home Wi-Fi is gone
+void homeWifiLoop() {
+  static uint32_t lostAt = 0, triedAt = 0;
+  if (!strlen(LINK_NAME) || net == NET_OFF)
+    return;
+  if (WiFi.status() == WL_CONNECTED) {
+    lostAt = 0;
+    return;
+  }
+  if (!lostAt)
+    lostAt = triedAt = millis() | 1;
+  if (millis() - triedAt < (millis() - lostAt < 30000 ? 4000 : 20000))
+    return;
+  triedAt = millis();
+  WiFi.disconnect();
+  WiFi.begin(wifiTest ? "mochi-offline-test" : WIFI_NAME, WIFI_PASS);
+}
+
 void loop() {
   if (Serial.available())
     serialCommand(Serial.readStringUntil('\n'));
   gameLoop();
+  homeWifiLoop();
 
   // Debounced button edges are logged for hardware verification.
   button.update();

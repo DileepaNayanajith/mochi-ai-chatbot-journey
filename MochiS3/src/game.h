@@ -1,47 +1,18 @@
-// Phone games over Wi-Fi: MOCHI serves a page at http://mochi.local (or its IP).
-// Rock-paper-scissors (first to 3) and tic-tac-toe; the screen shows the game,
-// the head looks at MOCHI's move and the eyes react. Included by main.cpp.
+// Phone page: chess, tic-tac-toe, rock-paper-scissors and the live camera. MOCHI serves
+// it on its own Wi-Fi and on the home Wi-Fi; the screen shows the game, the head looks at
+// MOCHI's move and the eyes react. Included by main.cpp.
 #pragma once
 #include <ESPmDNS.h>
+#include <DNSServer.h>
 #include <WebServer.h>
+#include "chess.h"
+#include "page.h"
 
 WebServer web(80);
 bool webOn = false;
 uint32_t gameTouched = 0;
 #define GAME_SCREEN_MS 60000 // back to the eyes after a minute without a move
 
-static const char GAME_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>MOCHI games</title>
-<style>
-body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#efe7d6;color:#1e1b18;text-align:center}
-h1{margin:18px 0 4px;font-size:30px}.tabs{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:12px}
-.tabs button{border:0;border-radius:14px;padding:12px 18px;font-size:17px;font-weight:700;background:#ddd2bd;color:#1e1b18}
-.tabs button.on{background:#1c1c1e;color:#fff}.card{background:#fffdf8;margin:12px;border-radius:24px;padding:18px;box-shadow:0 8px 24px #0001}
-.big{font-size:22px;font-weight:800;min-height:30px;margin:10px 0}.score{font-size:18px;color:#6b6155}
-.hands{display:flex;gap:10px;justify-content:center}.hands button{font-size:42px;width:min(92px,26vw);height:min(92px,26vw);border-radius:22px;border:0;background:#1c1c1e}
-.board{display:grid;grid-template-columns:repeat(3,min(92px,26vw));gap:8px;justify-content:center;margin:12px auto}
-.board button{width:100%;aspect-ratio:1;font-size:52px;font-weight:900;border:0;border-radius:18px;background:#1c1c1e;color:#fff}
-.board button.o{color:#ff8a3d}.small{border:0;border-radius:12px;padding:10px 16px;font-size:16px;font-weight:700;background:#ff8a3d;color:#fff;margin:6px}
-.hide{display:none}
-</style></head><body>
-<h1>Play with MOCHI</h1>
-<div class="tabs"><button id="t1" class="on" onclick="tab(1)">Rock Paper Scissors</button><button id="t2" onclick="tab(2)">Tic-tac-toe</button></div>
-<div id="g1" class="card"><div class="score" id="rs">You 0 : 0 MOCHI · first to 3</div>
-<div class="big" id="rr">Pick one!</div>
-<div class="hands"><button onclick="rps('rock')">✊</button><button onclick="rps('paper')">✋</button><button onclick="rps('scissors')">✌️</button></div>
-<button class="small" onclick="get('/rps/reset').then(showR)">New match</button></div>
-<div id="g2" class="card hide"><div class="big" id="tr">You are X. Your turn!</div><div class="board" id="b"></div>
-<button class="small" onclick="tnew('you')">New game (you start)</button><button class="small" onclick="tnew('mochi')">MOCHI starts</button></div>
-<script>
-const E={rock:'✊',paper:'✋',scissors:'✌️'};let busy=0;
-function get(u){return fetch(u).then(r=>r.json())}
-function tab(n){g1.className='card'+(n==1?'':' hide');g2.className='card'+(n==2?'':' hide');t1.className=n==1?'on':'';t2.className=n==2?'on':'';if(n==2)get('/ttt').then(showT)}
-function showR(j){rs.textContent='You '+j.you+' : '+j.me+' MOCHI · first to 3';rr.textContent=j.text||'Pick one!'}
-function rps(p){if(busy)return;busy=1;get('/rps?p='+p).then(j=>{showR(j);rr.textContent=E[p]+' vs '+E[j.mochi]+'  '+j.text}).finally(()=>busy=0)}
-function showT(j){b.innerHTML='';[...j.board].forEach((c,i)=>{let x=document.createElement('button');x.textContent=c==' '?'':c;if(c=='O')x.className='o';x.onclick=()=>move(i);b.appendChild(x)});tr.textContent=j.text}
-function move(i){if(busy)return;busy=1;get('/ttt/move?c='+i).then(showT).finally(()=>busy=0)}
-function tnew(f){get('/ttt/new?first='+f).then(showT)}
-</script></body></html>)HTML";
 
 // ---------------------------------------------------------------- talking
 // Gemini can say a short line about the game; XiaoZhi only chimes and reacts.
@@ -57,7 +28,9 @@ void gameSay(const String &what) {
   replyDueAt = millis();
 }
 
+extern uint32_t inviteUntil;
 void gameShow(uint8_t mode, const char *board, const char *l1, const char *l2) {
+  inviteUntil = 0;
   gameTouched = millis();
   faceGame(mode, board, l1, l2);
   faceWake();
@@ -231,13 +204,255 @@ void tttMove() {
   tttSend(m);
 }
 
+// ---------------------------------------------------------------- chess
+// The rules and the player are in chess.h. MOCHI thinks in its own task, so voice,
+// eyes and head keep working meanwhile.
+#define CHESS_THINK_MS 2500
+#define CHESS_MAX 400
+chess::Pos *chessPast = nullptr; // every position of this game, for take back and repetition
+int chessN = 0;                  // the current position is chessPast[chessN]
+chess::Move chessLast;
+bool chessHasLast = false, chessOver = false, chessPosted = true;
+int8_t chessYou = 1;
+int chessLevel = 2;
+String chessText;
+chess::Player chessPlayer;
+volatile uint8_t chessThink = 0; // 0 idle, 1 thinking, 2 has a move
+volatile bool chessStop = false;
+chess::Move chessReply;
+uint32_t chessStart = 0;
+
+String moveText(const chess::Move &m) {
+  char t[6] = {char('a' + (m.from & 7)), char('8' - (m.from >> 3)), char('a' + (m.to & 7)), char('8' - (m.to >> 3)), 0, 0};
+  if (m.promo)
+    t[4] = " pnbrq"[m.promo];
+  return t;
+}
+
+void chessTask(void *) {
+  chess::Move m;
+  uint32_t t0 = millis();
+  bool ok = chessPlayer.best(chessPast[chessN], chessLevel, esp_random, chessPast, chessN, m);
+  Serial.printf("CHESS thought %u ms, %u positions, stack left %u\n", unsigned(millis() - t0), (unsigned)chessPlayer.nodes,
+                (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  chessReply = m;
+  chessThink = ok && !chessStop ? 2 : 0;
+  vTaskDelete(nullptr);
+}
+
+void chessHalt() {
+  chessStop = true;
+  while (chessThink == 1)
+    delay(5);
+  chessThink = 0;
+}
+
+void chessGo() {
+  chessStop = false;
+  chessStart = millis();
+  chessPlayer.timeUp = [] {
+    static uint8_t n = 0;
+    if (++n % 8 == 0)
+      vTaskDelay(1); // let everything else run
+    return bool(chessStop) || millis() - chessStart > CHESS_THINK_MS;
+  };
+  chessThink = 1;
+  if (xTaskCreatePinnedToCore(chessTask, "chess", 16384, nullptr, 1, nullptr, 0) != pdPASS) {
+    chessThink = 0;
+    chessText = "MOCHI is out of memory. Start a new game.";
+    chessOver = true;
+  }
+}
+
+// After every move: who won, or whose turn it is.
+void chessJudge() {
+  static chess::Move list[chess::MAX_MOVES];
+  const chess::Pos &p = chessPast[chessN];
+  bool you = p.side == chessYou, check = chess::inCheck(p, p.side);
+  int seen = 0;
+  for (int i = 0; i <= chessN; i++)
+    seen += chess::same(chessPast[i], p);
+  chessOver = true;
+  if (!chess::legal(p, list)) {
+    chessText = !check ? "Stalemate. It's a draw." : you ? "Checkmate. MOCHI wins!" : "Checkmate. You win!";
+    faceReact(!check ? G_CONFUSED : you ? G_EXCITED : G_SAD, SRC_LOCAL);
+    gameSay(!check ? "chess ended in a stalemate." : you ? "you beat the person at chess." : "the person beat you at chess.");
+    gameShow(1, nullptr, "CHESS", !check ? "DRAW" : you ? "MOCHI WINS" : "YOU WIN");
+  } else if (p.half >= 100 || chess::bareDraw(p) || seen >= 3 || chessN >= CHESS_MAX - 2) {
+    chessText = "It's a draw.";
+    faceReact(G_CONFUSED, SRC_LOCAL);
+    gameShow(1, nullptr, "CHESS", "DRAW");
+  } else {
+    chessOver = false;
+    chessText = you ? (check ? "Check! Your turn." : "Your turn.") : "MOCHI is thinking…";
+    if (check)
+      faceReact(you ? G_HAPPY : G_SURPRISED, SRC_LOCAL);
+    gameShow(1, nullptr, check ? "CHECK!" : "CHESS",
+             !chessHasLast ? "YOUR TURN" : ((you ? "MOCHI: " : "YOU: ") + moveText(chessLast)).c_str());
+    if (!you)
+      chessGo();
+  }
+  if (chessOver)
+    Serial.printf("CHESS over: %s\n", chessText.c_str());
+}
+
+void chessPlay(const chess::Move &m) {
+  bool took = chessPast[chessN].b[m.to], mochi = chessPast[chessN].side != chessYou;
+  chessPast[chessN + 1] = chessPast[chessN];
+  chess::apply(chessPast[++chessN], m);
+  chessLast = m;
+  chessHasLast = true;
+  Serial.printf("CHESS %s %s\n", mochi ? "MOCHI" : "you", moveText(m).c_str());
+  if (took)
+    faceReact(mochi ? G_HAPPY : G_SURPRISED, SRC_LOCAL);
+  if (mochi) {
+    if (!speaking && !recording) {
+      playTone(took ? 1175 : 880, 60, 6000);
+      spkClear();
+    }
+    int x = m.to & 7; // look towards the square, as the person sees the board
+    faceLook((x > 3) == (chessYou > 0) ? LOOK_LEFT : LOOK_RIGHT);
+  }
+  chessJudge();
+}
+
+bool chessBegin(int8_t you, int level) {
+  if (!chessPast)
+    chessPast = (chess::Pos *)ps_malloc(CHESS_MAX * sizeof(chess::Pos));
+  if (!chessPlayer.lists)
+    chessPlayer.lists = (chess::Move(*)[chess::MAX_MOVES])ps_malloc(chess::Player::PLIES * chess::MAX_MOVES * sizeof(chess::Move));
+  if (!chessPast || !chessPlayer.lists)
+    return false;
+  chessHalt();
+  chess::start(chessPast[0]);
+  chessN = 0;
+  chessHasLast = false;
+  chessYou = you;
+  chessLevel = constrain(level, 1, 3);
+  chessJudge();
+  return true;
+}
+
+void chessSend() {
+  if (!chessPast && !chessBegin(1, 2))
+    return web.send(500, "application/json", "{\"error\":\"out of memory\"}");
+  static chess::Move list[chess::MAX_MOVES];
+  const chess::Pos &p = chessPast[chessN];
+  JsonDocument d;
+  char b[65];
+  for (int i = 0; i < 64; i++)
+    b[i] = p.b[i] > 0 ? ".PNBRQK"[p.b[i]] : ".pnbrqk"[-p.b[i]];
+  b[64] = 0;
+  d["board"] = b;
+  d["you"] = chessYou > 0 ? "w" : "b";
+  d["text"] = chessText;
+  d["over"] = chessOver;
+  d["thinking"] = chessThink != 0;
+  if (chessHasLast)
+    d["last"] = moveText(chessLast);
+  auto l = d["legal"].to<JsonArray>();
+  if (!chessOver && p.side == chessYou)
+    for (int i = 0, n = chess::legal(p, list); i < n; i++)
+      if (!list[i].promo || list[i].promo == chess::Q) // a pawn on the last row becomes a queen
+        l.add(moveText(list[i]));
+  String s;
+  serializeJson(d, s);
+  web.send(200, "application/json", s);
+}
+
+void chessNew() {
+  chessBegin(web.arg("side") == "b" ? -1 : 1, web.arg("level").toInt());
+  faceReact(G_CURIOUS, SRC_LOCAL);
+  chessSend();
+}
+
+void chessMove() {
+  static chess::Move list[chess::MAX_MOVES];
+  if (chessPast && !chessOver && !chessThink && chessPast[chessN].side == chessYou)
+    for (int i = 0, n = chess::legal(chessPast[chessN], list); i < n; i++)
+      if (moveText(list[i]) == web.arg("m")) {
+        chessPlay(chess::Move(list[i]));
+        break;
+      }
+  chessSend();
+}
+
+void chessUndo() { // back to the person's previous turn
+  if (chessPast) {
+    chessHalt();
+    int n = chessN - 1;
+    while (n >= 0 && chessPast[n].side != chessYou)
+      n--;
+    if (n >= 0)
+      chessN = n;
+    chessHasLast = false;
+    chessJudge();
+  }
+  chessSend();
+}
+
+void chessLoop() {
+  if (chessThink != 2 || millis() - chessStart < 700) // never answers instantly
+    return;
+  chessThink = 0;
+  chessPlay(chess::Move(chessReply));
+}
+
+// ---------------------------------------------------------------- live camera
+// The camera is only on MOCHI's own Wi-Fi, so MOCHI passes its pictures on, from a task
+// of its own at port 81. It waits while a person or MOCHI is talking.
+#define LIVE_MAX (96 * 1024)
+bool liveBusy() { return recording || speaking || replyDueAt || photoCount; }
+
+void liveTask(void *) {
+  static WiFiServer srv(81);
+  srv.begin();
+  uint8_t *buf = nullptr;
+  uint32_t oldCam = 0; // when the camera last said it has no fast pictures
+  for (;;) {
+    WiFiClient c = srv.accept();
+    if (!c) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+    c.setTimeout(500);
+    String line = c.readStringUntil('\n');
+    for (uint32_t t0 = millis(); millis() - t0 < 500 && c.connected();) { // skip the headers
+      String h = c.readStringUntil('\n');
+      if (h.length() < 2)
+        break;
+    }
+    if (!buf)
+      buf = (uint8_t *)ps_malloc(LIVE_MAX);
+    size_t n = 0;
+    if (line.startsWith("GET /live.jpg") && buf && !liveBusy() && WiFi.softAPgetStationNum()) {
+      if (!oldCam || millis() - oldCam > 60000) {
+        n = camGet("/live", buf, LIVE_MAX, 2000);
+        oldCam = n ? 0 : millis();
+      }
+      if (!n)
+        n = camGet("/photo", buf, LIVE_MAX, 3000);
+    }
+    if (n) {
+      c.printf("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\nCache-Control: no-store\r\n"
+               "Connection: close\r\n\r\n", (unsigned)n);
+      c.write(buf, n);
+    } else
+      c.print("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    c.stop();
+  }
+}
+
 // ---------------------------------------------------------------- server
+DNSServer portal; // on MOCHI's own Wi-Fi every address leads here, so the page opens by itself
+bool linkOn() { return strlen(LINK_NAME) && WiFi.softAPIP() != IPAddress(0, 0, 0, 0); }
+
 String gameAddress() {
-  return "http://mochi.local or http://" + WiFi.localIP().toString();
+  return "http://" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP() : WiFi.softAPIP()).toString();
 }
 
 void gameBegin() {
-  if (webOn || WiFi.status() != WL_CONNECTED)
+  if (webOn || !(linkOn() || WiFi.status() == WL_CONNECTED))
     return;
   MDNS.begin("mochi");
   MDNS.addService("http", "tcp", 80);
@@ -247,21 +462,61 @@ void gameBegin() {
   web.on("/ttt", [] { tttSend(-1); });
   web.on("/ttt/new", tttNew);
   web.on("/ttt/move", tttMove);
-  web.onNotFound([] { web.send(404, "text/plain", "not found"); });
+  web.on("/chess", chessSend);
+  web.on("/chess/new", chessNew);
+  web.on("/chess/move", chessMove);
+  web.on("/chess/undo", chessUndo);
+  web.on("/status", [] {
+    web.send(200, "application/json", String("{\"camera\":") + (camLinked() ? "true" : "false") +
+                                          ",\"busy\":" + (liveBusy() ? "true" : "false") + "}");
+  });
+  web.onNotFound([] { // a phone that just joined asks for its own test page: show ours
+    web.sendHeader("Location", "http://" + web.client().localIP().toString() + "/");
+    web.send(302, "text/plain", "");
+  });
   web.begin();
+  if (linkOn()) {
+    portal.start(53, "*", WiFi.softAPIP());
+    xTaskCreatePinnedToCore(liveTask, "live", 6144, nullptr, 1, nullptr, 0);
+  }
   webOn = true;
   Serial.printf("GAMES at %s\n", gameAddress().c_str());
 }
 
-// Voice: "let's play a game" shows the address on the screen.
+uint32_t inviteUntil = 0, inviteNextAt = 0;
+bool inviteOwn = false;
+
+// Two codes in turn: the page for a phone on the same Wi-Fi (or the phone that is the
+// hotspot), and MOCHI's own Wi-Fi for any other phone.
+void inviteLoop() {
+  if (!inviteUntil || int32_t(millis() - inviteNextAt) < 0)
+    return;
+  if (int32_t(millis() - inviteUntil) >= 0) {
+    inviteUntil = 0;
+    return;
+  }
+  inviteNextAt = millis() + 9000;
+  bool home = WiFi.status() == WL_CONNECTED;
+  inviteOwn = linkOn() && (!home || !inviteOwn);
+  gameTouched = millis();
+  if (inviteOwn)
+    faceQr(String("WIFI:T:WPA;S:") + LINK_NAME + ";P:" + LINK_PASS + ";;", home ? "Any other" : "Scan to", home ? "phone:" : "join", "MOCHI Wi-Fi");
+  else
+    faceQr(gameAddress() + "/", "Hotspot", "phone:", "scan me");
+}
+
+// Voice: "let's play a game" shows the codes on the screen.
 String gameInvite() {
   gameBegin();
   if (!webOn)
     return "Wi-Fi is not connected";
-  String ip = WiFi.localIP().toString();
-  gameShow(3, nullptr, "PLAY ON YOUR PHONE", ip.c_str());
-  return "Tell the person to open " + gameAddress() +
-         " on a phone on the same Wi-Fi. Games: rock-paper-scissors and tic-tac-toe.";
+  inviteUntil = millis() + 90000;
+  inviteNextAt = millis();
+  inviteOwn = true;
+  inviteLoop();
+  faceWake();
+  return "Two codes take turns on Mochi's screen. Tell the person briefly to scan one with the phone camera. "
+         "The page has chess, tic-tac-toe, rock-paper-scissors and the live camera.";
 }
 
 void gameLoop() {
@@ -273,7 +528,12 @@ void gameLoop() {
     }
     return;
   }
+#if ESP_ARDUINO_VERSION_MAJOR < 3
+  portal.processNextRequest();
+#endif
   web.handleClient();
+  chessLoop();
+  inviteLoop();
   if (gameTouched && millis() - gameTouched > GAME_SCREEN_MS) {
     gameTouched = 0;
     faceGame(0, nullptr, nullptr, nullptr);

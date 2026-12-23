@@ -25,14 +25,20 @@ void linkBegin() {
   Serial.printf("CAMERA LINK Wi-Fi \"%s\" %s\n", LINK_NAME, ok ? "on" : "failed");
 }
 
+volatile uint32_t camSeenAt = 0; // last answer from the camera
+SemaphoreHandle_t camLock = xSemaphoreCreateRecursiveMutex(); // one request at a time
+
 // GET from the camera board into buf; returns the number of bytes, 0 on failure.
 size_t camGet(const char *path, uint8_t *buf, size_t max, int timeoutMs) {
+  xSemaphoreTakeRecursive(camLock, portMAX_DELAY);
   WiFiClient c;
   HTTPClient h;
   h.setConnectTimeout(2500);
   h.setTimeout(timeoutMs);
-  if (!h.begin(c, CAM_HOST, 80, path))
+  if (!h.begin(c, CAM_HOST, 80, path)) {
+    xSemaphoreGiveRecursive(camLock);
     return 0;
+  }
   int code = h.GET(), size = h.getSize();
   size_t got = 0;
   if (code == 200 && size > 0 && size_t(size) <= max) {
@@ -48,9 +54,18 @@ size_t camGet(const char *path, uint8_t *buf, size_t max, int timeoutMs) {
       got = 0;
   }
   h.end();
-  if (!got)
+  xSemaphoreGiveRecursive(camLock);
+  if (got)
+    camSeenAt = millis();
+  else if (code != 404) // 404: older camera firmware without this address
     Serial.printf("CAMERA %s failed (HTTP %d)\n", path, code);
   return got;
+}
+
+// Is the camera there? Asks it when it has not answered for a while.
+bool camLinked() {
+  uint8_t b[96];
+  return WiFi.softAPgetStationNum() && ((camSeenAt && millis() - camSeenAt < 5000) || camGet("/status", b, sizeof(b), 1000));
 }
 
 // Takes a photo and shows it on the screen.
@@ -59,12 +74,15 @@ bool camPhoto() {
   uint32_t t0 = millis();
   if (!camJpeg)
     camJpeg = (uint8_t *)ps_malloc(CAM_MAX);
+  xSemaphoreTakeRecursive(camLock, portMAX_DELAY); // photo and screen picture must match
   camLen = 0;
   for (int i = 0; i < 2 && !camLen && camJpeg && WiFi.softAPgetStationNum(); i++)
     camLen = camGet("/photo", camJpeg, CAM_MAX, 5000);
+  bool screen = camLen && camGet("/screen", bits, sizeof(bits), 2000) == sizeof(bits);
+  xSemaphoreGiveRecursive(camLock);
   if (!camLen)
     return false;
-  if (camGet("/screen", bits, sizeof(bits), 2000) == sizeof(bits))
+  if (screen)
     facePhoto(bits, PHOTO_SHOW_MS);
   if (!recording && !voiceOn())
     sfxPlay(SND_SHUTTER);

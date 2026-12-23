@@ -84,7 +84,7 @@ With a `GEMINI_API_KEY` in `src/secrets.h` ([create one here](https://aistudio.g
 
 - Model: `gemini-4-live`, chosen because its free tier lists no daily request limit (`gemini-live-1` allows 20 requests a day). Override with `#define GEMINI_MODEL` or `GEMINI_VOICE` in `src/secrets.h`.
 - **Volume by voice:** say "set volume 80", "louder" or "quieter". The scale is 0-100 (100 = loudest, 40 = the old default) and the level is saved. XiaoZhi calls `self.audio_speaker.set_volume`, Gemini calls `set_volume`; the serial `volume` command still takes the raw percent (10-300) and also prints the 0-100 level.
-- **Phone games over Wi-Fi:** say "let's play a game" (or send `game` on serial). MOCHI shows its address on the screen; open `http://mochi.local` or `http://<MOCHI's IP>` on a phone on the same Wi-Fi. Rock-paper-scissors (first to 3) and tic-tac-toe (you are X; MOCHI plays well but not perfectly). The screen shows the result or the board, the head looks at the cell MOCHI picks, and the eyes react. With Gemini, MOCHI also says a short line when a match ends. The page has no password, so anyone on the same Wi-Fi can open it. Tools: `self.robot.play_game` (XiaoZhi), `play_game` (Gemini).
+- **Phone page (games and live camera):** say "let's play a game" (or send `game` on serial) and scan a code on MOCHI's screen. See "Phone page" below. Tools: `self.robot.play_game` (XiaoZhi), `play_game` (Gemini).
 - Gemini calls `react` and `look` for eyes and head movement. The button, continuous chat and "Jarvis" use the same controls with both brains.
 - **Switching AI:** tap the button three times quickly (within 1.5 s) to change between Gemini and XiaoZhi. You can also ask by voice, or send `brain gemini` / `brain xiaozhi`. No restart is needed, the choice is saved, and the screen shows `GEMINI READY` or `XIAOZHI READY`. `taps 3` simulates the three taps for testing.
 - After 10 idle minutes it stops reconnecting. Say "Jarvis" or press the button to wake it.
@@ -213,3 +213,21 @@ board joins it, so photos need no computer and no home network.
   service, or Google's Gemini picture model), which needs internet. Allow 3 to 10 seconds.
 - Serial: `photo` (with countdown), `camera` (at once).
 - An empty `LINK_NAME` switches the camera off.
+
+## Phone page: games and live camera
+
+Say "let's play a game". Two codes take turns on the screen:
+
+- **Hotspot phone:** opens the page (`http://<MOCHI's IP>` or `http://mochi.local`) on a phone on the home
+  Wi-Fi, or on the phone that is MOCHI's hotspot.
+- **Any other phone:** joins MOCHI's own Wi-Fi (`src/link.h`), where the page opens by itself
+  (`http://192.168.4.1`). This also works with no home Wi-Fi and no internet.
+
+The page has chess (easy, medium, hard, take back; rules and player in `src/chess.h`, on MOCHI itself),
+tic-tac-toe, rock-paper-scissors and the live camera. Live pictures stay on the Wi-Fi and never go to an AI;
+they pause while anyone talks and stop after 5 minutes. The page has no password of its own: anyone on MOCHI's
+Wi-Fi or on the home Wi-Fi can open it and see the camera.
+
+Without the home Wi-Fi MOCHI looks for it every 4 seconds for half a minute, then every 20 seconds.
+Serial tests: `live` (pictures in 5 seconds), `offline` / `online` (pretend the home Wi-Fi is gone).
+Chess tests: `c++ -std=c++11 -O2 tests/chess.cpp -o /tmp/chess-test && /tmp/chess-test`.

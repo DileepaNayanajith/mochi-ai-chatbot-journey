@@ -1,6 +1,7 @@
 // MOCHI's eye: an ESP32-CAM (AI-Thinker) that joins the Wi-Fi MOCHI makes and
 // gives it photos. No computer or internet is needed for this link.
 //   GET /photo   takes a new photo, returns the JPEG
+//   GET /live    the newest picture straight away, for live view
 //   GET /screen  the last photo as 128x64 black/white dots for MOCHI's OLED (XBM order)
 //   GET /status  small JSON
 #include <Arduino.h>
@@ -161,6 +162,13 @@ void setup() {
     if (!takePhoto())
       return web.send(503, "text/plain", "camera error");
     web.send_P(200, "image/jpeg", (const char *)photo, photoLen);
+  });
+  web.on("/live", [] {
+    camera_fb_t *f = camOk ? esp_camera_fb_get() : nullptr;
+    if (!f)
+      return web.send(503, "text/plain", "camera error");
+    web.send_P(200, "image/jpeg", (const char *)f->buf, f->len);
+    esp_camera_fb_return(f);
   });
   web.on("/screen", [] {
     if (!photoLen)
