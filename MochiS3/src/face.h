@@ -404,6 +404,9 @@ static void drawAlert(const char *title, const char *text) {
 
 // Phone game screen (set by game.h): 1 rock-paper-scissors, 2 tic-tac-toe, 3 address.
 static volatile uint8_t gameMode = 0;
+static volatile uint32_t gameShownAt = 0;
+#define GAME_EYES_MS 2600  // the reaction first,
+#define GAME_PANEL_MS 6500 // then the board or the move, then the eyes again
 static char gameBoard[10] = "", gameL1[24] = "", gameL2[24] = "";
 
 // A QR code on the left, three short lines on the right.
@@ -649,8 +652,7 @@ static void faceTask(void *) {
       strlcpy(g1, gameL1, sizeof(g1));
       strlcpy(g2, gameL2, sizeof(g2));
       portEXIT_CRITICAL(&faceMux);
-      // A game shows over the eyes, but lets the reaction eyes through for a moment.
-      bool gameEyes = s.eyesActive && now - s.eyesStart < 1200 && gm != 3;
+      bool gameEyes = gm != 3 && ((s.eyesActive && now - s.eyesStart < GAME_EYES_MS) || now - gameShownAt > GAME_PANEL_MS);
       if (s.code[0])
         drawCode(s.code);
       else if (photoDigit) {
@@ -858,6 +860,7 @@ void faceGame(uint8_t mode, const char *board, const char *l1, const char *l2) {
   strlcpy(gameL1, l1 ? l1 : "", sizeof(gameL1));
   strlcpy(gameL2, l2 ? l2 : "", sizeof(gameL2));
   gameMode = mode;
+  gameShownAt = millis();
   faceSt.lastActivity = millis();
   portEXIT_CRITICAL(&faceMux);
 }

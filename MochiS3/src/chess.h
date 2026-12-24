@@ -224,6 +224,7 @@ struct Player {
   Move (*lists)[MAX_MOVES] = nullptr; // one list for each depth
   static const int PLIES = 16;
   uint32_t nodes = 0;
+  int score = 0; // how good the chosen move looks, in hundredths of a pawn
   bool stop = false;
   bool (*timeUp)() = nullptr; // asked every 512 positions
 
@@ -330,6 +331,7 @@ struct Player {
       if (stop)
         break; // an unfinished depth is not trusted
       out = m[bi];
+      score = bestScore;
       for (int j = bi; j; j--) // look at the best one first next time
         m[j] = m[j - 1];
       m[0] = out;

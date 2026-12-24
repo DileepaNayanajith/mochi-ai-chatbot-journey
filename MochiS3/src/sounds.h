@@ -6,7 +6,7 @@
 
 enum Sound {
   SND_ANGRY, SND_SAD, SND_CRYING, SND_DISGUSTED, SND_LAUGHING, SND_SULK, SND_CHEER,
-  SND_BURP, SND_SNEEZE, SND_HICCUP, SND_YAWN, SND_SHUTTER,
+  SND_BURP, SND_SNEEZE, SND_HICCUP, SND_YAWN, SND_SHUTTER, SND_GASP, SND_HMM,
   SND_COUNT, SND_NONE = SND_COUNT
 };
 
@@ -56,11 +56,14 @@ static const Seg sYawn[] = {{430, 720, 480, 0, 0, 12, 15, 60}, {720, 640, 300, 4
 static const Seg sShutter[] = {{2400, 1800, 25, 0, 0, 90, 0, 90}, {0, 0, 70, 0, 0, 0, 0, 0},
                                {1800, 1200, 40, 0, 0, 90, 0, 85}};
 
+static const Seg sGasp[] = {{700, 1500, 110, 0, 0, 25, 0, 75}, {0, 0, 40, 0, 0, 0, 0, 0}, {1500, 1250, 170, 9, 4, 5, 0, 70}};
+static const Seg sHmm[] = {{300, 330, 260, 5, 3, 5, 25, 60}, {330, 250, 240, 5, 3, 5, 25, 55}};
+
 #define SND(a) {a, uint8_t(sizeof(a) / sizeof(Seg))}
 static const SoundDef SOUNDS[SND_COUNT] = {
     SND(sAngry), SND(sSad),    SND(sCrying), SND(sDisgusted), SND(sLaughing), SND(sSulk),  SND(sCheer),
     SND(sBurp),  SND(sSneeze), SND(sHiccup), SND(sYawn),
-    SND(sShutter)};
+    SND(sShutter), SND(sGasp), SND(sHmm)};
 #undef SND
 
 inline uint32_t soundLength(Sound s) {

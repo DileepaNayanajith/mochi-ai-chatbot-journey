@@ -15,17 +15,68 @@ uint32_t gameTouched = 0;
 
 
 // ---------------------------------------------------------------- talking
-// Gemini can say a short line about the game; XiaoZhi only chimes and reacts.
-void gameSay(const String &what) {
-  if (!gemini || !ready || chat || speaking || recording || alertNow.active)
+// MOCHI says something about the big moments. Gemini is told what happened; XiaoZhi only
+// takes words from the person, so it hears a short sentence in their name.
+void gameSay(const String &what, const char *asPerson) {
+  if (!ready || chat || speaking || recording || replyDueAt || alertNow.active)
     return;
+  Serial.printf("GAME talk: %s\n", asPerson);
   JsonDocument d;
+  if (!gemini) {
+    d["session_id"] = sid;
+    d["type"] = "listen";
+    d["state"] = "detect";
+    d["text"] = asPerson;
+    muteUntil = 0;
+    sendDoc(d);
+    replyDueAt = millis();
+    return;
+  }
   d["realtimeInput"]["text"] = "[Mochi event] Game on the phone: " + what +
                                " Say one short playful sentence about it. Do not call any tool.";
   muteUntil = 0;
   gemMute = false;
   sendDoc(d);
   replyDueAt = millis();
+}
+
+// Every game moment: the face and head, a noise, and a line for the phone page.
+String gameLine;
+Gesture gameMood = G_NEUTRAL;
+uint32_t gameWait = 0; // the person's turn began, 0 = nobody is waiting
+uint8_t gameNudges = 0;
+
+void gameFeel(Gesture g, const char *line, Sound s = SND_NONE) {
+  gameLine = line;
+  gameMood = g;
+  faceReact(g, SRC_LOCAL);
+  sfxAsk(s != SND_NONE ? s : gestureSound(g), false);
+}
+void gameFeel2(Gesture a, const char *la, Sound sa, Gesture b, const char *lb, Sound sb) { // either one
+  esp_random() & 1 ? gameFeel(a, la, sa) : gameFeel(b, lb, sb);
+}
+void gameQuiet(const char *line = "") {
+  gameLine = line;
+  gameMood = G_NEUTRAL;
+}
+void gameJson(JsonDocument &d) {
+  d["say"] = gameLine;
+  d["mood"] = GESTURE_NAMES[gameMood];
+}
+void gameWaiting(bool on) {
+  gameWait = on ? millis() | 1 : 0;
+  gameNudges = 0;
+}
+// A person who takes long gets a look, and then a yawn.
+void gameNudge() {
+  if (!gameWait || gameNudges > 1 || speaking || recording || replyDueAt || chat)
+    return;
+  if (int32_t(millis() - gameWait) < (gameNudges ? 50000 : 25000))
+    return;
+  if (gameNudges++)
+    gameFeel(G_YAWN, "Yaaawn. Are you still there?");
+  else
+    gameFeel(G_CURIOUS, "It's your turn!", SND_HMM);
 }
 
 extern uint32_t inviteUntil;
@@ -48,6 +99,7 @@ void rpsJson(const char *mochi, const String &text) {
   if (mochi)
     d["mochi"] = mochi;
   d["text"] = text;
+  gameJson(d);
   String s;
   serializeJson(d, s);
   web.send(200, "application/json", s);
@@ -74,16 +126,22 @@ void rpsPlay() {
   } else
     snprintf(l2, sizeof(l2), "%s  %d-%d", r == 0 ? "DRAW" : r == 1 ? "YOU" : "MOCHI", rpsYou, rpsMe);
   gameShow(1, nullptr, l1, l2);
-  faceReact(r == 0 ? G_CONFUSED : r == 1 ? (match ? G_SAD : G_SURPRISED) : (match ? G_EXCITED : G_HAPPY), SRC_LOCAL);
-  if (!speaking) {
-    playTone(r == 2 ? 1175 : r == 1 ? 523 : 784, 90, 7000);
-    playTone(r == 2 ? 1568 : r == 1 ? 392 : 784, 120, 7000);
-    spkClear();
-  }
+  gameWaiting(false);
+  if (match && r == 1)
+    gameFeel2(G_CRYING, "Waaah! You beat me!", SND_NONE, G_SULKY, "Hmph. I let you win.", SND_NONE);
+  else if (match)
+    gameFeel2(G_EXCITED, "I'm the champion!", SND_CHEER, G_LAUGHING, "Ha ha ha! I win!", SND_NONE);
+  else if (r == 0)
+    gameFeel2(G_CONFUSED, "Hey, stop copying me!", SND_HMM, G_SURPRISED, "Same again?!", SND_GASP);
+  else if (r == 1)
+    gameFeel2(G_ANGRY, "Grrr! Again!", SND_NONE, G_SAD, "Aww, not fair.", SND_NONE);
+  else
+    gameFeel2(G_LAUGHING, "Ha ha! Got you!", SND_NONE, G_HAPPY, "Point for me!", SND_CHEER);
   Serial.printf("GAME rps you=%s mochi=%s -> %d (%d-%d)\n", RPS[you], RPS[me], r, rpsYou, rpsMe);
   if (match)
     gameSay(String(rpsYou >= 3 ? "the person beat you at rock-paper-scissors " : "you beat the person at rock-paper-scissors ") +
-            String(max(rpsYou, rpsMe)) + "-" + String(min(rpsYou, rpsMe)) + ".");
+            String(max(rpsYou, rpsMe)) + "-" + String(min(rpsYou, rpsMe)) + ".",
+            rpsYou >= 3 ? "I beat you at rock paper scissors" : "You beat me at rock paper scissors");
   rpsJson(RPS[me], text);
   if (match)
     rpsYou = rpsMe = 0;
@@ -160,6 +218,7 @@ void tttSend(int mochi) {
   d["over"] = w != ' ';
   if (mochi >= 0)
     d["mochi"] = mochi;
+  gameJson(d);
   String s;
   serializeJson(d, s);
   web.send(200, "application/json", s);
@@ -174,13 +233,35 @@ int tttMochiTurn() {
   return m;
 }
 
+// The cell where this side would complete a line, or -1.
+int tttThreat(char side) {
+  for (auto &l : LINES) {
+    int mine = 0, gap = -1;
+    for (int c : l)
+      if (ttt[c] == side)
+        mine++;
+      else if (ttt[c] == ' ')
+        gap = c;
+    if (mine == 2 && gap >= 0)
+      return gap;
+  }
+  return -1;
+}
+
 void tttEnd() {
   char w = tttWinner(ttt);
+  gameWaiting(w == ' ');
   if (w == ' ')
     return;
-  faceReact(w == 'X' ? G_SAD : w == 'O' ? G_EXCITED : G_CONFUSED, SRC_LOCAL);
+  if (w == 'X')
+    gameFeel2(G_CRYING, "Noooo! You won!", SND_NONE, G_ANGRY, "Grrr! One more game!", SND_NONE);
+  else if (w == 'O')
+    gameFeel2(G_LAUGHING, "Ha ha! Three in a row!", SND_NONE, G_EXCITED, "Yes! I won!", SND_CHEER);
+  else
+    gameFeel(G_CONFUSED, "Nobody won? Again!", SND_HMM);
   Serial.printf("GAME ttt over: %c\n", w);
-  gameSay(w == 'X' ? "the person beat you at tic-tac-toe." : w == 'O' ? "you beat the person at tic-tac-toe." : "tic-tac-toe ended in a draw.");
+  gameSay(w == 'X' ? "the person beat you at tic-tac-toe." : w == 'O' ? "you beat the person at tic-tac-toe." : "tic-tac-toe ended in a draw.",
+          w == 'X' ? "I beat you at tic tac toe" : w == 'O' ? "You beat me at tic tac toe" : "Our tic tac toe game was a draw");
 }
 
 void tttNew() {
@@ -188,7 +269,8 @@ void tttNew() {
   int m = -1;
   if (web.arg("first") == "mochi")
     m = tttMochiTurn();
-  faceReact(G_CURIOUS, SRC_LOCAL);
+  gameFeel(G_EXCITED, "Let's play!", SND_CHEER);
+  gameWaiting(true);
   tttSend(m);
 }
 
@@ -196,10 +278,21 @@ void tttMove() {
   int c = web.hasArg("c") ? web.arg("c").toInt() : -1;
   if (c < 0 || c > 8 || ttt[c] != ' ' || tttWinner(ttt) != ' ')
     return tttSend(-1); // ignore taps on a taken cell or after the end
+  bool blocked = tttThreat('O') == c; // the person stopped MOCHI's line
   ttt[c] = 'X';
-  int m = -1;
+  int m = -1, danger = tttThreat('X');
   if (tttWinner(ttt) == ' ')
     m = tttMochiTurn();
+  if (tttWinner(ttt) != ' ')
+    ; // tttEnd() shows how that feels
+  else if (blocked)
+    gameFeel2(G_ANGRY, "Hey! You blocked me!", SND_NONE, G_SAD, "Aww, I wanted that one.", SND_NONE);
+  else if (danger >= 0 && danger == m)
+    gameFeel2(G_LAUGHING, "Ha! I saw that!", SND_NONE, G_SURPRISED, "Phew! That was close.", SND_GASP);
+  else if (tttThreat('O') >= 0)
+    gameFeel(G_EXCITED, "Watch out, I have two!", SND_CHEER);
+  else
+    gameQuiet("Hmm, there!"); // the head just looks at the chosen cell
   tttEnd();
   tttSend(m);
 }
@@ -275,45 +368,99 @@ void chessJudge() {
   chessOver = true;
   if (!chess::legal(p, list)) {
     chessText = !check ? "Stalemate. It's a draw." : you ? "Checkmate. MOCHI wins!" : "Checkmate. You win!";
-    faceReact(!check ? G_CONFUSED : you ? G_EXCITED : G_SAD, SRC_LOCAL);
-    gameSay(!check ? "chess ended in a stalemate." : you ? "you beat the person at chess." : "the person beat you at chess.");
+    if (!check)
+      gameFeel(G_CONFUSED, "Stuck! Nobody wins.", SND_HMM);
+    else if (you)
+      gameFeel2(G_LAUGHING, "Checkmate! Ha ha ha!", SND_NONE, G_EXCITED, "Checkmate! I won!", SND_CHEER);
+    else
+      gameFeel2(G_CRYING, "Waaah! My king!", SND_NONE, G_SULKY, "Hmph. You were lucky.", SND_NONE);
+    gameSay(!check ? "chess ended in a stalemate." : you ? "you beat the person at chess." : "the person beat you at chess.",
+            !check ? "Our chess game was a draw" : you ? "You beat me at chess" : "I beat you at chess");
     gameShow(1, nullptr, "CHESS", !check ? "DRAW" : you ? "MOCHI WINS" : "YOU WIN");
   } else if (p.half >= 100 || chess::bareDraw(p) || seen >= 3 || chessN >= CHESS_MAX - 2) {
     chessText = "It's a draw.";
-    faceReact(G_CONFUSED, SRC_LOCAL);
+    gameFeel(G_CONFUSED, "A draw? Let's play again!", SND_HMM);
     gameShow(1, nullptr, "CHESS", "DRAW");
   } else {
     chessOver = false;
     chessText = you ? (check ? "Check! Your turn." : "Your turn.") : "MOCHI is thinking…";
-    if (check)
-      faceReact(you ? G_HAPPY : G_SURPRISED, SRC_LOCAL);
     gameShow(1, nullptr, check ? "CHECK!" : "CHESS",
              !chessHasLast ? "YOUR TURN" : ((you ? "MOCHI: " : "YOU: ") + moveText(chessLast)).c_str());
     if (!you)
       chessGo();
   }
+  gameWaiting(!chessOver && you);
   if (chessOver)
     Serial.printf("CHESS over: %s\n", chessText.c_str());
 }
 
+// How MOCHI feels about a move: lost and won pieces first, then checks, then the outlook.
+void chessFeel(int took, bool mochi, bool check, bool castled, bool queened) {
+  static int before = 0; // MOCHI's outlook at its last move
+  int now = chessPlayer.score, change = now - before;
+  if (mochi)
+    before = now;
+  if (mochi) {
+    if (took == chess::Q)
+      gameFeel(G_LAUGHING, "Your queen is mine! Ha ha!");
+    else if (check)
+      gameFeel2(G_EXCITED, "Check! Watch your king!", SND_CHEER, G_LAUGHING, "Check! He he he!", SND_NONE);
+    else if (took > chess::P)
+      gameFeel2(G_EXCITED, "Yes! I got one!", SND_CHEER, G_LAUGHING, "Ha ha, thank you!", SND_NONE);
+    else if (queened)
+      gameFeel(G_EXCITED, "Look, a new queen!", SND_CHEER);
+    else if (took)
+      gameFeel(G_HAPPY, "Yum, a pawn.", SND_CHEER);
+    else if (now > 25000)
+      gameFeel(G_LOVE, "I see something you don't...", SND_HMM);
+    else if (change > 300)
+      gameFeel(G_LAUGHING, "Are you sure about that move?");
+    else if (change < -300)
+      gameFeel(G_CONFUSED, "Oh no, I don't like this.", SND_HMM);
+    else
+      gameQuiet(castled ? "My king is safe now." : "Your turn!");
+    if (took == chess::Q)
+      gameSay("you just took the person's queen in chess.", "You just took my queen in chess");
+    return;
+  }
+  if (took == chess::Q) {
+    gameFeel(G_CRYING, "My queen! Nooooo!");
+    gameSay("the person just took your queen in chess.", "I just took your queen in chess");
+  } else if (check)
+    gameFeel(G_SURPRISED, "Uh-oh! My king!", SND_GASP);
+  else if (took == chess::R)
+    gameFeel(G_ANGRY, "Grrr! That was my rook!");
+  else if (took > chess::P)
+    gameFeel2(G_SAD, "Aww, I liked that one.", SND_NONE, G_ANGRY, "Hey! Give it back!", SND_NONE);
+  else if (queened)
+    gameFeel(G_SURPRISED, "Another queen?!", SND_GASP);
+  else if (took)
+    gameFeel(G_SURPRISED, "Hey, my little pawn!", SND_GASP);
+  else
+    gameFeel(G_THINKING, castled ? "Hiding your king, hmm?" : "Hmm, let me think...", esp_random() % 3 ? SND_COUNT : SND_HMM);
+}
+
 void chessPlay(const chess::Move &m) {
-  bool took = chessPast[chessN].b[m.to], mochi = chessPast[chessN].side != chessYou;
+  const chess::Pos &was = chessPast[chessN];
+  bool mochi = was.side != chessYou, pawn = abs(int(was.b[m.from])) == chess::P;
+  int took = pawn && (m.from & 7) != (m.to & 7) && !was.b[m.to] ? int(chess::P) : abs(int(was.b[m.to]));
+  bool castled = abs(int(was.b[m.from])) == chess::K && abs(int(m.to) - m.from) == 2;
   chessPast[chessN + 1] = chessPast[chessN];
   chess::apply(chessPast[++chessN], m);
   chessLast = m;
   chessHasLast = true;
   Serial.printf("CHESS %s %s\n", mochi ? "MOCHI" : "you", moveText(m).c_str());
-  if (took)
-    faceReact(mochi ? G_HAPPY : G_SURPRISED, SRC_LOCAL);
-  if (mochi) {
-    if (!speaking && !recording) {
-      playTone(took ? 1175 : 880, 60, 6000);
+  chessJudge();
+  if (!chessOver)
+    chessFeel(took, mochi, chess::inCheck(chessPast[chessN], chessPast[chessN].side), castled, m.promo);
+  if (!chessOver && mochi && gameMood == G_NEUTRAL) { // nothing special: look towards the square
+    int x = m.to & 7;
+    faceLook((x > 3) == (chessYou > 0) ? LOOK_LEFT : LOOK_RIGHT);
+    if (!sfxBusy && !speaking && !recording) {
+      playTone(880, 60, 6000);
       spkClear();
     }
-    int x = m.to & 7; // look towards the square, as the person sees the board
-    faceLook((x > 3) == (chessYou > 0) ? LOOK_LEFT : LOOK_RIGHT);
   }
-  chessJudge();
 }
 
 bool chessBegin(int8_t you, int level) {
@@ -329,6 +476,7 @@ bool chessBegin(int8_t you, int level) {
   chessHasLast = false;
   chessYou = you;
   chessLevel = constrain(level, 1, 3);
+  gameQuiet();
   chessJudge();
   return true;
 }
@@ -348,6 +496,7 @@ void chessSend() {
   d["text"] = chessText;
   d["over"] = chessOver;
   d["thinking"] = chessThink != 0;
+  gameJson(d);
   if (chessHasLast)
     d["last"] = moveText(chessLast);
   auto l = d["legal"].to<JsonArray>();
@@ -362,7 +511,7 @@ void chessSend() {
 
 void chessNew() {
   chessBegin(web.arg("side") == "b" ? -1 : 1, web.arg("level").toInt());
-  faceReact(G_CURIOUS, SRC_LOCAL);
+  gameFeel(G_EXCITED, "Let's play! I'm ready.", SND_CHEER);
   chessSend();
 }
 
@@ -387,12 +536,14 @@ void chessUndo() { // back to the person's previous turn
       chessN = n;
     chessHasLast = false;
     chessJudge();
+    gameFeel2(G_LAUGHING, "Changed your mind? He he!", SND_NONE, G_CONFUSED, "Again? Okay, okay.", SND_HMM);
   }
   chessSend();
 }
 
 void chessLoop() {
-  if (chessThink != 2 || millis() - chessStart < 700) // never answers instantly
+  // Never answers instantly: the feeling about the person's move is seen first.
+  if (chessThink != 2 || millis() - chessStart < (gameMood == G_THINKING ? 1500 : 2800))
     return;
   chessThink = 0;
   chessPlay(chess::Move(chessReply));
@@ -533,6 +684,7 @@ void gameLoop() {
 #endif
   web.handleClient();
   chessLoop();
+  gameNudge();
   inviteLoop();
   if (gameTouched && millis() - gameTouched > GAME_SCREEN_MS) {
     gameTouched = 0;

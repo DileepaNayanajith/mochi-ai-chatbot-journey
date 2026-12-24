@@ -26,9 +26,13 @@ select{font-size:16px;font-weight:700;padding:11px;min-height:44px;border-radius
 .chess button.to.x:after{inset:6%;background:none;border:4px solid #1f7a4d}
 #live{width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:14px;background:#1c1c1e;display:block}
 .hide{display:none}
+#say{display:flex;align-items:center;justify-content:center;gap:10px;min-height:56px;margin:10px 0;padding:8px 14px;border-radius:18px;background:#1c1c1e;color:#fff;font-size:17px;font-weight:700}
+#say span{font-size:30px}#say.pop span{animation:pop .5s}@keyframes pop{40%{transform:scale(1.5) rotate(-12deg)}}
+@media(prefers-reduced-motion:reduce){#say.pop span{animation:none}}
 </style></head><body>
 <h1>Play with MOCHI</h1>
 <div class="tabs"><button onclick="tab(0)">Chess</button><button onclick="tab(1)">Tic-tac-toe</button><button onclick="tab(2)">Rock Paper</button><button onclick="tab(3)">Camera</button></div>
+<div id="say" aria-live="polite"><span aria-hidden="true">🤖</span><b>Pick a game!</b></div>
 <div class="card"><div class="big" id="ct" aria-live="polite">Loading</div><div class="chess" id="cb"></div>
 <select id="lv" aria-label="Level"><option value="1">Easy</option><option value="2" selected>Medium</option><option value="3">Hard</option></select>
 <button class="small" onclick="cnew('w')">New game as white</button><button class="small" onclick="cnew('b')">As black</button><button class="small alt" onclick="cget('/chess/undo')">Take back</button></div>
@@ -42,7 +46,9 @@ select{font-size:16px;font-weight:700;padding:11px;min-height:44px;border-radius
 <script>
 const $=i=>document.getElementById(i),E={rock:'✊',paper:'✋',scissors:'✌️'},cards=document.querySelectorAll('.card'),tabs=document.querySelectorAll('.tabs button');
 let busy=0,cur=0;
-function get(u){return fetch(u,{cache:'no-store'}).then(r=>r.json())}
+const F={happy:'😊',excited:'🤩',sad:'😢',angry:'😠',surprised:'😲',curious:'🧐',confused:'😕',thinking:'🤔',love:'😏',crying:'😭',laughing:'😂',sulky:'😤',yawn:'🥱'};let said='';
+function feel(j){if(!j.say)return j;const e=$('say'),k=j.mood+j.say;e.firstChild.textContent=F[j.mood]||'🤖';e.lastChild.textContent=j.say;if(k!=said){e.className='';void e.offsetWidth;e.className='pop'}said=k;return j}
+function get(u){return fetch(u,{cache:'no-store'}).then(r=>r.json()).then(feel)}
 function tab(n){cur=n;cards.forEach((c,i)=>c.classList.toggle('hide',i!=n));tabs.forEach((c,i)=>c.classList.toggle('on',i==n));if(n==0)cget('/chess');if(n==1)get('/ttt').then(showT);if(n!=3)live(false)}
 // chess
 const G=' ♟♞♝♜♛♚',L=' pnbrqk';let C=null,sel=-1,poll=0;

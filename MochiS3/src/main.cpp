@@ -1071,7 +1071,20 @@ void serialCommand(String v) {
     replyDueAt = millis();
   } else if (v == "song") // test the birthday tune
     playBirthday(BDAY_NOTES), spkClear();
-  else if (v == "live") { // speed of the phone's live view, asked for the way a phone does
+  else if (v.startsWith("get /")) { // asks the phone page's server, to test games without a phone
+    xTaskCreate([](void *p) {
+      { // the connection must close before the task ends
+        WiFiClient c;
+        HTTPClient h;
+        h.begin(c, "127.0.0.1", 80, (const char *)p);
+        int code = h.GET();
+        Serial.printf("GET %d %s\n", code, code > 0 ? h.getString().c_str() : h.errorToString(code).c_str());
+        h.end();
+      }
+      free(p);
+      vTaskDelete(nullptr);
+    }, "get", 6144, strdup(v.c_str() + 4), 1, nullptr);
+  } else if (v == "live") { // speed of the phone's live view, asked for the way a phone does
     uint32_t t0 = millis(), bytes = 0;
     int n = 0, bad = 0;
     while (millis() - t0 < 5000) {
@@ -1463,7 +1476,7 @@ void homeWifiLoop() {
   }
   if (!lostAt)
     lostAt = triedAt = millis() | 1;
-  if (millis() - triedAt < (millis() - lostAt < 30000 ? 4000 : 20000))
+  if (int32_t(millis() - triedAt) < (int32_t(millis() - lostAt) < 30000 ? 4000 : 20000))
     return;
   triedAt = millis();
   WiFi.disconnect();
