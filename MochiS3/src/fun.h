@@ -58,7 +58,12 @@ Temper temper;
 
 // A reaction with its noise. The AI often reports one feeling twice (a tool
 // call and an emotion event), so its noises are not repeated within 30 s.
+uint32_t gameFeltAt = 0;      // last reaction to a phone game
+#define GAME_FEEL_MS 3500     // it is seen before the AI's own feeling
+
 void moodReact(Gesture g, Source src) {
+  if (src != SRC_LOCAL && (millis() < muteUntil || (gameFeltAt && millis() - gameFeltAt < GAME_FEEL_MS)))
+    return;
   static Gesture last = G_NEUTRAL;
   static uint32_t lastAt = 0;
   // Still sulking: MOCHI does not show it is pleased yet.

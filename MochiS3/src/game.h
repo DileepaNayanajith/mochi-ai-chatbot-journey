@@ -49,6 +49,7 @@ uint8_t gameNudges = 0;
 void gameFeel(Gesture g, const char *line, Sound s = SND_NONE) {
   gameLine = line;
   gameMood = g;
+  gameFeltAt = millis();
   faceReact(g, SRC_LOCAL);
   sfxAsk(s != SND_NONE ? s : gestureSound(g), false);
 }
@@ -77,6 +78,15 @@ void gameNudge() {
     gameFeel(G_YAWN, "Yaaawn. Are you still there?");
   else
     gameFeel(G_CURIOUS, "It's your turn!", SND_HMM);
+}
+
+// Continuous chat listens again after every sound, which cleared the reactions and cut
+// their noises. A move in a game ends it; "Jarvis" and the button still work.
+void gameFocus() {
+  if (!chat)
+    return;
+  chatStop("game");
+  muteUntil = millis() + 10000; // what it heard so far gets no late answer
 }
 
 extern uint32_t inviteUntil;
@@ -110,6 +120,7 @@ void rpsPlay() {
   int you = p == "rock" ? 0 : p == "paper" ? 1 : p == "scissors" ? 2 : -1;
   if (you < 0)
     return web.send(400, "application/json", "{\"error\":\"pick rock, paper or scissors\"}");
+  gameFocus();
   int me = esp_random() % 3;
   int r = (you - me + 3) % 3; // 0 draw, 1 you win, 2 MOCHI wins
   String text = r == 0 ? "Draw!" : r == 1 ? "You win this one!" : "MOCHI wins this one!";
@@ -265,6 +276,7 @@ void tttEnd() {
 }
 
 void tttNew() {
+  gameFocus();
   memset(ttt, ' ', 9);
   int m = -1;
   if (web.arg("first") == "mochi")
@@ -275,6 +287,7 @@ void tttNew() {
 }
 
 void tttMove() {
+  gameFocus();
   int c = web.hasArg("c") ? web.arg("c").toInt() : -1;
   if (c < 0 || c > 8 || ttt[c] != ' ' || tttWinner(ttt) != ' ')
     return tttSend(-1); // ignore taps on a taken cell or after the end
@@ -510,12 +523,14 @@ void chessSend() {
 }
 
 void chessNew() {
+  gameFocus();
   chessBegin(web.arg("side") == "b" ? -1 : 1, web.arg("level").toInt());
   gameFeel(G_EXCITED, "Let's play! I'm ready.", SND_CHEER);
   chessSend();
 }
 
 void chessMove() {
+  gameFocus();
   static chess::Move list[chess::MAX_MOVES];
   if (chessPast && !chessOver && !chessThink && chessPast[chessN].side == chessYou)
     for (int i = 0, n = chess::legal(chessPast[chessN], list); i < n; i++)
@@ -527,6 +542,7 @@ void chessMove() {
 }
 
 void chessUndo() { // back to the person's previous turn
+  gameFocus();
   if (chessPast) {
     chessHalt();
     int n = chessN - 1;

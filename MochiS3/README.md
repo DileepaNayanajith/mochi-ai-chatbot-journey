@@ -230,7 +230,8 @@ Wi-Fi or on the home Wi-Fi can open it and see the camera.
 
 MOCHI reacts to the game with its face, head and noises, and the page shows the same feeling with a short line:
 captures, checks, blocked lines, a move that helps or hurts it, winning, losing and taking a move back. After 25
-seconds without a move it looks at you, and after 50 it yawns. It speaks at the end of a game and when a queen is
+seconds without a move it looks at you, and after 50 it yawns. A move ends the continuous chat, so listening does
+not hide the reactions; say "Jarvis" or hold the button to talk during a game. It speaks at the end of a game and when a queen is
 taken (one short AI reply each). The rules are in `chessFeel()`, `tttMove()` and `rpsPlay()` in `src/game.h`.
 
 Without the home Wi-Fi MOCHI looks for it every 4 seconds for half a minute, then every 20 seconds.
