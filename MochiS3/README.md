@@ -113,6 +113,20 @@ the button stops it mid-song. The bottom right corner of the screen shows the cl
 - Serial test: `song` (the birthday tune), `tool start_countdown {"seconds":10}`, `tool list_plans`, `tool cancel_plan {"id":1}`.
 - Date logic test: `c++ -std=c++11 tests/planner.cpp -o /tmp/planner-test && /tmp/planner-test`
 
+## Focus timer and dance mode
+
+Both start by voice or from the phone page (Focus and Dance), and end a continuous chat so MOCHI does not keep listening.
+
+- **Focus timer:** "Start a focus timer", "45 minutes study and 10 minutes break". 25/5 minutes and 4 rounds if nothing is said.
+  While you study MOCHI makes no noises or glances and shows the time left. It rings and says when each break and each
+  new round starts. Your own reminders still ring. It needs the clock (Wi-Fi once after power-on), and a restart ends it.
+- **Dance mode:** "Dance!" and play a song nearby. MOCHI needs about 4-5 seconds to find the beat, then moves its head and
+  eyes to it, with another move every 8 beats. It stops at a button press, "stop dancing", 25 s without music or after 15 minutes.
+  Songs with drums work best; slow songs without any bass or drums may not be found.
+- Everything runs on MOCHI (`src/beat.h`, `src/dance.h`); the music is not sent anywhere.
+- Serial test: `tool dance {"action":"start"}`, `tool focus_timer {"action":"start"}`, `focus skip` (ends the round in 3 s), `tap`
+  (a button tap without the button). Beat test: `c++ -std=c++11 -O2 tests/beat.cpp -o /tmp/beat-test && /tmp/beat-test`
+
 ## Moods, sulking and funny moments
 
 - **Moods with their own noise and head movement:** angry, sad, crying, disgusted and laughing. The AI picks them from the

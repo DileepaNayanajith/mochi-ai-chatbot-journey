@@ -51,6 +51,13 @@ int main() {
   assert(lookFromName("left") == LOOK_LEFT && lookFromName("sideways") == LOOK_BAD);
   assert(lookFromName("up left") == LOOK_UP_LEFT && lookFromName("down-right") == LOOK_DOWN_RIGHT);
   assert(lookPose(LOOK_UP_LEFT).pan > 0 && lookPose(LOOK_UP_LEFT).tilt > 0);
+  // Dancing stays in small limits, and slow enough for the servos even at 180 beats a minute.
+  for (int i = 1; i < 20000; i++) {
+    Pose a = dancePose((i - 1) * 0.02f * 3), b = dancePose(i * 0.02f * 3); // 3 beats a second, every 20 ms
+    assert(abs(b.pan) <= 36 && abs(b.tilt) <= 18);
+    if (int((i - 1) * 0.06f / 8) == int(i * 0.06f / 8))
+      assert(abs(b.pan - a.pan) <= 7 && abs(b.tilt - a.tilt) <= 7);
+  }
   // Rate limiter.
   assert(approach(0, 10, 3) == 3 && approach(0, -10, 3) == -3 && approach(5, 6, 3) == 6);
   puts("motion tests passed");

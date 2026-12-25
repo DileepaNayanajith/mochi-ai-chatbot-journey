@@ -376,6 +376,11 @@ static void drawCode(const char *code) {
 
 // Clock, countdown and alert text (set by main.cpp, drawn by the face task).
 static volatile uint32_t countdownEnd = 0; // UTC seconds, 0 = none
+static volatile bool calm = false;    // focus timer: no glances, the time stays on the screen
+static volatile bool dancing = false; // dance mode; dancePeriod is 0 until a beat is heard
+static float dancePeriod = 0;         // ms between beats
+static uint32_t danceNext = 0;        // time of one beat
+#define DANCE_LEAD_MS 90              // the head needs this long to get there
 static char alertTitle[16] = "", alertText[44] = "";
 
 static void drawCentered(const char *s, int y) { oled.drawStr(max(0, (128 - (int)oled.getStrWidth(s)) / 2), y, s); }
@@ -522,8 +527,23 @@ static void faceTask(void *) {
       faceSt.gestureActive = faceSt.eyesActive = true;
       faceSt.lastActivity = now;
     }
+    if (dancing || calm) // not sleepy
+      faceSt.lastActivity = now;
     s = faceSt;
+    float period = dancing && s.base == B_IDLE ? dancePeriod : 0;
+    uint32_t beatAt = danceNext;
     portEXIT_CRITICAL(&faceMux);
+
+    // The beat count runs by itself and is pulled gently toward the beats that are heard.
+    static float beats = 0;
+    if (period > 0) {
+      beats += dt / period;
+      float off = int32_t(now + DANCE_LEAD_MS - beatAt) / period - beats;
+      beats += 0.08f * (off - floorf(off + 0.5f));
+      if (beats < 0 || beats > 3200)
+        beats = 0;
+    } else
+      beats = 0;
 
     // Target pose: servo test > look command > emotion gesture > base state.
     Pose target;
@@ -562,9 +582,11 @@ static void faceTask(void *) {
         target.pan += bob.pan / 2;
         target.tilt += bob.tilt / 2;
       }
-    } else {
+    } else if (period > 0)
+      target = dancePose(beats);
+    else {
       target = gesturePose(baseGesture(s.base), now - s.baseStart);
-      if (s.base == B_IDLE && !sulking) {
+      if (s.base == B_IDLE && !sulking && !calm && !dancing) {
         if (int32_t(now - nextGlance) >= 0) {
           glance = {int(esp_random() % 21) - 10, int(esp_random() % 9) - 4};
           glanceEnd = now + 1800;
@@ -667,10 +689,20 @@ static void faceTask(void *) {
         drawGame(gm, gb, g1, g2);
       else if (title[0] && (now / 2000) % 2 == 0)
         drawAlert(title, text);
-      else if (left && !title[0] && s.base == B_IDLE && (left <= 10 || (now / 4000) % 2)) {
+      else if (left && !title[0] && s.base == B_IDLE && !dancing && (left <= 10 || (calm && !s.eyesActive) || (now / 4000) % 2)) {
         oled.setFont(left >= 3600 ? u8g2_font_logisoso22_tn : u8g2_font_logisoso32_tn);
         drawCentered(corner, 46); // big digits, alternating with the eyes
         oled.setFont(u8g2_font_5x7_tf);
+      } else if (dancing && s.base == B_IDLE && !s.eyesActive) {
+        float hop = period > 0 ? cosf(6.2831853f * (beats - DANCE_LEAD_MS / period)) : 0; // the screen has no delay
+        drawEyes(period > 0 ? (int(beats / 8) % 2 ? G_EXCITED : G_HAPPY) : G_CURIOUS, now, now - s.baseStart,
+                 -servoPos[0] / 6, int(4 * hop));
+        if (period > 0) { // a note on each side in turn
+          int nx = int(beats) % 2 ? 120 : 5, ny = 22 - int(3 * hop);
+          oled.drawDisc(nx, ny, 2);
+          oled.drawVLine(nx + 2, ny - 9, 9);
+          oled.drawLine(nx + 2, ny - 9, nx + 5, ny - 6);
+        }
       } else
         drawEyes(e, now, age, -servoPos[0] / 6, -servoPos[1] / 5);
       if (photoUntil && !photoDigit && int32_t(photoUntil - now) > 0) { // the photo fills the screen
@@ -819,6 +851,17 @@ void faceStatus(const char *s) {
 }
 
 void faceCountdown(uint32_t endUtc) { countdownEnd = endUtc; }
+void faceCalm(bool on) { calm = on; }
+void faceDance(float periodMs, uint32_t beatAt) {
+  portENTER_CRITICAL(&faceMux);
+  dancePeriod = periodMs;
+  danceNext = beatAt;
+  portEXIT_CRITICAL(&faceMux);
+}
+void faceDancing(bool on) {
+  faceDance(0, 0);
+  dancing = on;
+}
 
 // Shows a banner over the eyes; an empty title removes it. The screen font has
 // no Sinhala letters, so such text is left out (Mochi says it instead).

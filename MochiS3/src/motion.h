@@ -3,6 +3,7 @@
 // on the host. Poses are offsets from neutral in PCA9685 ticks at 50 Hz
 // (1 tick = 4.88 us, roughly 0.44 degree on a typical 180 degree servo).
 // Positive pan turns the head to the robot's left, positive tilt raises it.
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -144,6 +145,21 @@ inline Pose gesturePose(Gesture g, uint32_t ms) {
   u = u * u * (3 - 2 * u);
   return clampPose({lerpRound(0, lerpRound(a.pan, b.pan, u), GESTURE_SCALE),
                     lerpRound(0, lerpRound(a.tilt, b.tilt, u), GESTURE_SCALE)});
+}
+
+// Head pose for dancing. beats counts beats and parts of beats; the head is lowest, or
+// farthest to a side, on the beat. The move changes every 8 beats.
+inline Pose dancePose(float beats) {
+  const float TAU = 6.2831853f;
+  float nod = -cosf(TAU * beats), sway = cosf(TAU / 2 * beats), turn = sinf(TAU / 8 * beats);
+  float pan = 0, tilt = 0;
+  switch (int(beats / 8) % 4) {
+  case 0: tilt = 4 + 13 * nod; break;
+  case 1: pan = 30 * sway; tilt = 6; break;
+  case 2: pan = 24 * sway; tilt = 4 + 10 * nod; break;
+  default: pan = 36 * turn; tilt = 4 + 12 * nod; break;
+  }
+  return clampPose({int(lroundf(pan)), int(lroundf(tilt))});
 }
 
 // Rate limiter: move at most maxStep ticks toward target per update.

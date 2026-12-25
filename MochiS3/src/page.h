@@ -6,7 +6,7 @@ static const char GAME_PAGE[] PROGMEM = R"HTML(<!doctype html><html lang="en"><h
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0 auto;max-width:520px;padding:0 12px 24px;font-family:-apple-system,system-ui,sans-serif;background:#efe7d6;color:#1e1b18;text-align:center;touch-action:manipulation}
 h1{margin:16px 0 4px;font-size:28px}button{font-family:inherit;cursor:pointer}
-.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:12px 0}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:12px 0}
 .tabs button{border:0;border-radius:14px;padding:12px 2px;min-height:48px;font-size:15px;font-weight:700;background:#ddd2bd;color:#1e1b18}
 .tabs button.on{background:#1c1c1e;color:#fff}
 .card{background:#fffdf8;border-radius:22px;padding:14px;box-shadow:0 8px 24px #0001}
@@ -25,13 +25,14 @@ select{font-size:16px;font-weight:700;padding:11px;min-height:44px;border-radius
 .chess button.to:after{content:"";position:absolute;inset:36%;border-radius:50%;background:#1f7a4dcc}
 .chess button.to.x:after{inset:6%;background:none;border:4px solid #1f7a4d}
 #live{width:100%;aspect-ratio:4/3;object-fit:contain;border-radius:14px;background:#1c1c1e;display:block}
+.time{font-size:64px;font-weight:800;font-variant-numeric:tabular-nums;margin:6px 0}
 .hide{display:none}
 #say{display:flex;align-items:center;justify-content:center;gap:10px;min-height:56px;margin:10px 0;padding:8px 14px;border-radius:18px;background:#1c1c1e;color:#fff;font-size:17px;font-weight:700}
 #say span{font-size:30px}#say.pop span{animation:pop .5s}@keyframes pop{40%{transform:scale(1.5) rotate(-12deg)}}
 @media(prefers-reduced-motion:reduce){#say.pop span{animation:none}}
 </style></head><body>
 <h1>Play with MOCHI</h1>
-<div class="tabs"><button onclick="tab(0)">Chess</button><button onclick="tab(1)">Tic-tac-toe</button><button onclick="tab(2)">Rock Paper</button><button onclick="tab(3)">Camera</button></div>
+<div class="tabs"><button onclick="tab(0)">Chess</button><button onclick="tab(1)">Tic-tac-toe</button><button onclick="tab(2)">Rock Paper</button><button onclick="tab(3)">Camera</button><button onclick="tab(4)">Focus</button><button onclick="tab(5)">Dance</button></div>
 <div id="say" aria-live="polite"><span aria-hidden="true">🤖</span><b>Pick a game!</b></div>
 <div class="card"><div class="big" id="ct" aria-live="polite">Loading</div><div class="chess" id="cb"></div>
 <select id="lv" aria-label="Level"><option value="1">Easy</option><option value="2" selected>Medium</option><option value="3">Hard</option></select>
@@ -43,13 +44,26 @@ select{font-size:16px;font-weight:700;padding:11px;min-height:44px;border-radius
 <button class="small" onclick="get('/rps/reset').then(showR)">New match</button></div>
 <div class="card"><img id="live" alt="MOCHI's camera view"><div class="big" id="lt">Camera is off</div>
 <button class="small" id="lb" onclick="live(!on)">Start live view</button><div class="score">Stops by itself after 5 minutes.</div></div>
+<div class="card"><div class="big" id="ft" aria-live="polite">Study with MOCHI</div><div class="time" id="fl">25:00</div>
+<div id="fs"><select id="fm" aria-label="Study time"><option value="15">Study 15 min</option><option value="25" selected>Study 25 min</option><option value="45">Study 45 min</option><option value="60">Study 60 min</option></select>
+<select id="fb" aria-label="Break time"><option value="5" selected>Break 5 min</option><option value="10">Break 10 min</option><option value="15">Break 15 min</option></select>
+<select id="fr" aria-label="Rounds"><option value="1">1 round</option><option value="2">2 rounds</option><option value="4" selected>4 rounds</option></select></div>
+<button class="small" id="fg" onclick="fgo()">Start studying</button><div class="score">MOCHI stays quiet while you study and calls you for each break.</div></div>
+<div class="card"><div class="big" id="dt" aria-live="polite">MOCHI is resting</div><div class="time" id="db">♪</div>
+<button class="small" id="dg" onclick="dgo()">Start dancing</button><div class="score">Play a song near MOCHI, not too quiet. It needs about 5 seconds to find the beat.</div></div>
 <script>
 const $=i=>document.getElementById(i),E={rock:'✊',paper:'✋',scissors:'✌️'},cards=document.querySelectorAll('.card'),tabs=document.querySelectorAll('.tabs button');
 let busy=0,cur=0;
 const F={happy:'😊',excited:'🤩',sad:'😢',angry:'😠',surprised:'😲',curious:'🧐',confused:'😕',thinking:'🤔',love:'😏',crying:'😭',laughing:'😂',sulky:'😤',yawn:'🥱'};let said='';
 function feel(j){if(!j.say)return j;const e=$('say'),k=j.mood+j.say;e.firstChild.textContent=F[j.mood]||'🤖';e.lastChild.textContent=j.say;if(k!=said){e.className='';void e.offsetWidth;e.className='pop'}said=k;return j}
 function get(u){return fetch(u,{cache:'no-store'}).then(r=>r.json()).then(feel)}
-function tab(n){cur=n;cards.forEach((c,i)=>c.classList.toggle('hide',i!=n));tabs.forEach((c,i)=>c.classList.toggle('on',i==n));if(n==0)cget('/chess');if(n==1)get('/ttt').then(showT);if(n!=3)live(false)}
+function tab(n){cur=n;cards.forEach((c,i)=>c.classList.toggle('hide',i!=n));tabs.forEach((c,i)=>c.classList.toggle('on',i==n));if(n==0)cget('/chess');if(n==1)get('/ttt').then(showT);if(n==4)fget('');if(n==5)dget('');if(n!=3)live(false)}
+// focus timer and dance
+let fo=0,da=0,tick=0;const again=(n,f)=>{clearTimeout(tick);tick=setTimeout(()=>{if(cur==n)f('')},1000)};
+function fget(q){get('/focus'+q).then(j=>{fo=j.phase;const m=fo?j.left:$('fm').value*60;$('fl').textContent=(m/60|0)+':'+String(m%60).padStart(2,'0');$('ft').textContent=j.error||(fo==1?'Studying, round '+j.round+' of '+j.rounds:fo?'Break time!':'Study with MOCHI');$('fs').classList.toggle('hide',fo>0);$('fg').textContent=fo?'Stop':'Start studying';if(!j.error)again(4,fget)}).catch(()=>{$('ft').textContent='Lost MOCHI. Trying again…';again(4,fget)})}
+function fgo(){fget(fo?'?do=stop':'?do=start&m='+$('fm').value+'&b='+$('fb').value+'&r='+$('fr').value)}
+function dget(q){get('/dance'+q).then(j=>{da=j.on;$('dt').textContent=!da?'MOCHI is resting':j.bpm?'Dancing!':'Listening for music…';$('db').textContent=da&&j.bpm?j.bpm+' bpm':'♪';$('dg').textContent=da?'Stop dancing':'Start dancing';again(5,dget)}).catch(()=>{$('dt').textContent='Lost MOCHI. Trying again…';again(5,dget)})}
+function dgo(){dget(da?'?do=stop':'?do=start')}
 // chess
 const G=' ♟♞♝♜♛♚',L=' pnbrqk';let C=null,sel=-1,poll=0;
 const sq=i=>'abcdefgh'[i&7]+(8-(i>>3));

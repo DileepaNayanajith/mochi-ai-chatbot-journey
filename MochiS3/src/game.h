@@ -82,6 +82,9 @@ void gameNudge() {
 
 // Continuous chat listens again after every sound, which cleared the reactions and cut
 // their noises. A move in a game ends it; "Jarvis" and the button still work.
+void webExtras(); // dance.h
+uint32_t inviteUntil = 0;
+
 void gameFocus() {
   if (!chat)
     return;
@@ -637,6 +640,7 @@ void gameBegin() {
     web.send(200, "application/json", String("{\"camera\":") + (camLinked() ? "true" : "false") +
                                           ",\"busy\":" + (liveBusy() ? "true" : "false") + "}");
   });
+  webExtras();
   web.onNotFound([] { // a phone that just joined asks for its own test page: show ours
     web.sendHeader("Location", "http://" + web.client().localIP().toString() + "/");
     web.send(302, "text/plain", "");
@@ -650,7 +654,7 @@ void gameBegin() {
   Serial.printf("GAMES at %s\n", gameAddress().c_str());
 }
 
-uint32_t inviteUntil = 0, inviteNextAt = 0;
+uint32_t inviteNextAt = 0;
 bool inviteOwn = false;
 
 // Two codes in turn: the page for a phone on the same Wi-Fi (or the phone that is the

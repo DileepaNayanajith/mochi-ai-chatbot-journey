@@ -36,8 +36,24 @@ static const PlanTool PLAN_TOOLS[] = {
     {"cancel_plan",
      "Delete one reminder, countdown or birthday. Use list_plans first to find its id.",
      {{"id", "integer", "The id from list_plans", true}}},
+    {"focus_timer",
+     "Focus timer for studying or working: Mochi stays quiet, then calls each break and each new round. Use it when the "
+     "person wants to study, focus or do a pomodoro.",
+     {{"action", "string", "start, stop or status", true},
+      {"minutes", "integer", "Study minutes per round, 25 if not said", false},
+      {"break_minutes", "integer", "Break minutes, 5 if not said", false},
+      {"rounds", "integer", "Study rounds, 4 if not said", false}}},
+    {"dance",
+     "Dance mode: Mochi moves its head and eyes to the beat of music playing nearby. Call it when the person asks Mochi "
+     "to dance, or to stop dancing.",
+     {{"action", "string", "start or stop", true}}},
     {"get_time", "Get the current local date, weekday and time.", {}},
 };
+
+String focusTool(JsonVariantConst a);
+String danceTool(JsonVariantConst a);
+void focusSkip();
+uint32_t focusEnd = 0; // UTC, 0 = no focus timer
 
 Plan plans[MAX_PLANS];
 
@@ -47,7 +63,7 @@ uint32_t utcNow() {
 }
 
 void plansShow() { // countdown on the screen
-  uint32_t end = 0;
+  uint32_t end = focusEnd;
   for (auto &p : plans)
     if (p.type == PLAN_TIMER && (!end || p.due < end))
       end = p.due;
@@ -151,6 +167,10 @@ bool isPlanTool(const char *name) {
 
 // Runs one tool. The returned text goes back to the AI.
 String planTool(const String &name, JsonVariantConst a) {
+  if (name == "focus_timer")
+    return focusTool(a);
+  if (name == "dance")
+    return danceTool(a);
   uint32_t now = utcNow();
   if (!now)
     return "error: the clock is not set yet, try again in a minute";

@@ -114,6 +114,7 @@ uint32_t wakePendingAt = 0; // wake word or button while the server was reconnec
 volatile bool wakeRun = false, wakeBusy = false, wakeHit = false, wakeTest = false;
 volatile float wakeGain = 4.0f; // extra gain for WakeNet only
 
+void danceFeed(const int32_t *in, int n);
 void wakeTask(void *) {
   static int32_t in[512];
   static int16_t out[512];
@@ -129,6 +130,7 @@ void wakeTask(void *) {
     size_t n = 0;
     micRead(in, sizeof(in), &n, 100);
     int samples = n / 4;
+    danceFeed(in, samples);
     for (int i = 0; i < samples; i++) {
       float x = in[i] / 8192.0f;
       dc += (x - dc) * 0.002f; // remove the microphone's DC offset
@@ -821,12 +823,14 @@ void activateStep() {
 // before it is accepted. Active LOW (pressed = 0 with INPUT_PULLUP).
 struct Button {
   bool stable = false, lastRaw = false;
-  uint32_t changedAt = 0;
+  uint32_t changedAt = 0, fakeAt = 0; // fakeAt: serial 'tap', works without the real button
   bool pressedEdge = false, releasedEdge = false;
   void update() {
     pressedEdge = releasedEdge = false;
-    bool raw = digitalRead(PIN_BUTTON) == LOW;
     uint32_t now = millis();
+    bool raw = digitalRead(PIN_BUTTON) == LOW;
+    if (fakeAt && now - fakeAt < 10000)
+      raw = now - fakeAt > 200 && now - fakeAt < 350;
     if (raw != lastRaw) {
       lastRaw = raw;
       changedAt = now;
@@ -949,6 +953,7 @@ void printStatus() {
                 (unsigned)(ESP.getFlashChipSize() >> 20), (unsigned)(ESP.getPsramSize() >> 10),
                 (unsigned)(ESP.getFreePsram() >> 10), (unsigned)(ESP.getFreeHeap() >> 10),
                 (unsigned)(ESP.getMinFreeHeap() >> 10));
+  Serial.printf("Button reads %s\n", digitalRead(PIN_BUTTON) == LOW ? "PRESSED" : "released");
   Serial.printf("WiFi %s rssi %d | net state %d | ws ready %d | servos %s\n",
                 WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "down",
                 WiFi.RSSI(), int(net), ready, servoArmed ? "armed" : "disarmed");
@@ -1129,6 +1134,8 @@ void serialCommand(String v) {
     Serial.printf("WAKETEST %s\n", wakeTest ? "on" : "off");
   }
 #endif
+  else if (v == "focus skip") // self-test: jump to the end of this round or break
+    focusSkip();
   else if (v.startsWith("tool ")) { // tool start_countdown {"seconds":10}
     int sp = v.indexOf(' ', 5);
     JsonDocument a;
@@ -1136,6 +1143,8 @@ void serialCommand(String v) {
       deserializeJson(a, v.substring(sp + 1));
     Serial.println(planTool(sp > 0 ? v.substring(5, sp) : v.substring(5), a));
   }
+  else if (v == "tap")
+    button.fakeAt = millis();
   else if (v.startsWith("taps ")) { // self-test: fake button taps via the pull resistor
     xTaskCreate([](void *n) {
       for (int i = 0; i < (int)(intptr_t)n; i++) {
@@ -1282,6 +1291,7 @@ struct Alert {
   Plan plan;
   int rings = 0;
   uint32_t nextAt = 0, startedAt = 0;
+  String say; // focus timer: what the AI should tell the person
 } alertNow;
 
 void alertEnd(const char *why) {
@@ -1298,7 +1308,9 @@ void alertSpeak() {
   String what = p.type == PLAN_BIRTHDAY ? String("Today is the birthday of \"") + p.text + "\". Announce it happily and suggest wishing them."
                 : p.type == PLAN_TIMER  ? String("The countdown") + (p.text[0] ? String(" for \"") + p.text + "\"" : String("")) + " has finished. Tell the person."
                                         : String("It is time for this reminder: \"") + p.text + "\". Remind the person now.";
-  what = "[Mochi event] " + what + " One short warm sentence, in the language of the quoted text. Do not set anything new.";
+  if (alertNow.say.length())
+    what = alertNow.say;
+  what = "[Mochi event] " + what + " One short warm sentence, " + String(alertNow.say.length() ? "in the language the person speaks" : "in the language of the quoted text") + ". Do not set anything new.";
   JsonDocument d;
   d["realtimeInput"]["text"] = what;
   muteUntil = 0;
@@ -1309,6 +1321,20 @@ void alertSpeak() {
 }
 
 #include "game.h"
+
+void alertStart(const char *title, const char *text, const String &say) {
+  alertNow = Alert();
+  alertNow.active = true;
+  alertNow.plan.type = PLAN_TIMER;
+  alertNow.say = say;
+  alertNow.startedAt = alertNow.nextAt = millis();
+  Serial.printf("ALERT %s\n", title);
+  faceWake();
+  faceAlert(title, text);
+  gemLastUse = millis(); // reconnect if asleep
+}
+
+#include "dance.h"
 
 // Happy Birthday (traditional), 3/4 time: {Hz, sixteenths}. 0 Hz = rest.
 static const int16_t BDAY_SONG[][2] = {
@@ -1397,7 +1423,7 @@ bool alertLoop() {
   }
   if (int32_t(millis() - alertNow.nextAt) < 0)
     return false;
-  if (alertNow.rings >= (timer ? 12 : 5) || age > 180000) {
+  if (alertNow.rings >= (timer && !alertNow.say.length() ? 12 : 5) || age > 180000) {
     alertEnd("no answer");
     return false;
   }
@@ -1483,6 +1509,19 @@ void homeWifiLoop() {
   WiFi.begin(wifiTest ? "mochi-offline-test" : WIFI_NAME, WIFI_PASS);
 }
 
+// Without the wake word nothing else reads the microphone between turns.
+void danceMic() {
+#if MOCHI_WAKE_WORD
+  if (wakeOk)
+    return;
+#endif
+  if (!danceHear || recording)
+    return;
+  size_t n = 0;
+  micRead(raw, sizeof(raw), &n, 100);
+  danceFeed(raw, n / 4);
+}
+
 void loop() {
   if (Serial.available())
     serialCommand(Serial.readStringUntil('\n'));
@@ -1503,13 +1542,17 @@ void loop() {
     return;
   }
 
+  focusLoop();
   if (alertLoop())
     return;
+  if (danceLoop(button.pressedEdge, recording || speaking || chat || replyDueAt || alertNow.active || sfxBusy))
+    return;
+  danceMic();
   moodLoop();
   camLoop();
   if (button.pressedEdge && moodPoke())
     return;
-  funnyLoop(recording || speaking || chat || replyDueAt || held || alertNow.active || gameTouched || countdownEnd > utcNow());
+  funnyLoop(recording || speaking || chat || replyDueAt || held || alertNow.active || gameTouched || danceOn || countdownEnd > utcNow());
 
 #if MOCHI_WAKE_WORD
   if (!ready) { // no Wi-Fi / XiaoZhi yet: react now, listen once connected
