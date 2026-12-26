@@ -368,7 +368,7 @@ bool gemBegin() { // buffers and playback task, once
 }
 
 void startGemini() {
-  static const String h = String("x-goog-api-key: ") + GEMINI_API_KEY;
+  static const String h = String("x-goog-api-key: ") + geminiKey;
   ws.beginSslWithCA(GEM_HOST, 443, GEM_PATH, roots, "");
   ws.setExtraHeaders(h.c_str());
   ws.onEvent(eventGemini);

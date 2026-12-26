@@ -76,7 +76,16 @@ Copy `src/secrets.example.h` to `src/secrets.h` and fill in a **2.4 GHz** networ
 #define GEMINI_API_KEY "your-key"   // optional, enables Sinhala
 ```
 
-Git ignores `src/secrets.h`. Never commit it, and never share a firmware image built with it. If `WIFI_NAME` is empty, the robot boots in serial demo mode.
+Git ignores `src/secrets.h`. Never commit it, and never share a firmware image built with it. If `WIFI_NAME` is empty and no Wi-Fi was saved over USB, the robot boots in serial demo mode.
+
+### Settings over USB (no rebuild)
+
+Customers use [printpro3d.lk/flash](https://printpro3d.lk/flash), which installs the firmware and sends these serial commands (115200):
+
+- `setup` prints one line, `SETUP {"fw":…,"ssid":…,"gemini":true|false,"wifi":true|false}`. The password and key are never printed.
+- `setup {"ssid":"…","pass":"…","gemini":"…"}` checks and saves the settings in NVS, then restarts. Leave `gemini` out to keep the saved key.
+
+Saved settings win over `src/secrets.h`. **A firmware image for customers must be built with an empty `src/secrets.h` and `src/link.h`** (copy the example files unchanged). `docs/mochi-flash.md` in the store repository has the release steps.
 
 ## Google Gemini brain (Sinhala + English)
 

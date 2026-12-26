@@ -25,7 +25,8 @@
 #include "secrets.example.h"
 #endif
 
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.2.0"
+#include "settings.h"
 #define OTA_URL "https://api.tenclass.net/xiaozhi/ota/"
 #define MIC_RATE 16000
 #define FRAME_SAMPLES 960   // 60 ms at 16 kHz
@@ -964,13 +965,15 @@ bool playBirthday(int notes);
 
 void serialCommand(String v) {
   v.trim();
+  if (v == "setup" || v.startsWith("setup ")) // before lower-casing: passwords and keys
+    return settingsCommand(v);
   v.toLowerCase();
   if (!v.length())
     return;
   Gesture g;
   if (v == "help") {
     Serial.println("Commands: <gesture> | look left|right|up|down|center | arm | disarm | servotest | chtest | lookdemo | "
-                   "rude | kind | scan | mic | tone | talk | send | status | reboot | forget");
+                   "rude | kind | scan | mic | tone | talk | send | status | setup | reboot | forget");
     Serial.print("Gestures:");
     for (auto n : GESTURE_NAMES)
       Serial.printf(" %s", n);
@@ -1178,6 +1181,7 @@ void serialCommand(String v) {
 
 // ---------------------------------------------------------------- main
 void setup() {
+  Serial.setRxBufferSize(1024); // a whole "setup" line
   Serial.begin(115200);
   Serial.setTimeout(30);
   uint32_t t0 = millis();
@@ -1186,6 +1190,7 @@ void setup() {
   Serial.printf("\n=== MOCHI S3 %s ===\n", FW_VERSION);
   Serial.printf("Reset reason: %d\n", int(esp_reset_reason()));
   printStatus();
+  settingsLoad();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_BUTTON), onButtonEdge, CHANGE);
   // Encrypted connections keep their buffers in PSRAM: two at once (the talk and a
@@ -1233,14 +1238,14 @@ void setup() {
   {
     Preferences p;
     p.begin("mochi", true);
-    bool usable = MOCHI_WAKE_WORD && strlen(GEMINI_API_KEY) > 20 && gemBegin();
+    bool usable = MOCHI_WAKE_WORD && geminiKey.length() > 20 && gemBegin();
     gemini = usable && p.getString("brain", "gemini") == "gemini";
     p.end();
     Serial.printf("Brain: %s\n", gemini ? "Google Gemini (Sinhala + English)" : "XiaoZhi (English)");
   }
   faceReact(G_HAPPY, SRC_LOCAL);
-  if (!strlen(WIFI_NAME)) {
-    setStatus("SERIAL DEMO (NO WIFI)");
+  if (!homeSsid.length()) {
+    setStatus("PRINTPRO3D.LK/FLASH");
     return;
   }
   WiFi.mode(strlen(LINK_NAME) ? WIFI_AP_STA : WIFI_STA);
@@ -1262,7 +1267,7 @@ void setup() {
     int found = WiFi.scanNetworks();
     int match = -1;
     for (int i = 0; i < found; i++)
-      if (WiFi.SSID(i) == WIFI_NAME)
+      if (WiFi.SSID(i) == homeSsid)
         match = i;
     if (match >= 0)
       Serial.printf("WiFi scan: %d networks, configured SSID visible (rssi %d, ch %d)\n", found,
@@ -1274,7 +1279,7 @@ void setup() {
   }
   WiFi.setAutoReconnect(!strlen(LINK_NAME)); // with MOCHI's own Wi-Fi on, homeWifiLoop() does it
   WiFi.setSleep(false);
-  WiFi.begin(WIFI_NAME, WIFI_PASS);
+  WiFi.begin(homeSsid.c_str(), homePass.c_str());
   // Full 20 dBm makes this board's small antenna drop most TCP packets on the
   // ESP-IDF 6 build (measured with 'nettest'); 15 dBm is reliable.
   WiFi.setTxPower(WIFI_POWER_15dBm);
@@ -1458,7 +1463,7 @@ void switchBrain() {
     }
   }
   if (!gemini && !gemRing) {
-    Serial.println("Cannot switch: no GEMINI_API_KEY in secrets.h");
+    Serial.println("Cannot switch: no Gemini key saved (see setup)");
     setStatus("NO GEMINI KEY");
     playTone(300, 200, 8000);
     return;
@@ -1506,7 +1511,7 @@ void homeWifiLoop() {
     return;
   triedAt = millis();
   WiFi.disconnect();
-  WiFi.begin(wifiTest ? "mochi-offline-test" : WIFI_NAME, WIFI_PASS);
+  WiFi.begin(wifiTest ? "mochi-offline-test" : homeSsid.c_str(), homePass.c_str());
 }
 
 // Without the wake word nothing else reads the microphone between turns.

@@ -168,7 +168,7 @@ String geminiLook(const String &question) {
     int code = -1;
     if (h.begin(tls, String("https://generativelanguage.googleapis.com/v1beta/models/") + model + ":generateContent")) {
       h.addHeader("Content-Type", "application/json");
-      h.addHeader("x-goog-api-key", GEMINI_API_KEY);
+      h.addHeader("x-goog-api-key", geminiKey);
       code = h.POST((uint8_t *)m, len);
       if (code == 200) {
         JsonDocument d;
